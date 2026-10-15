@@ -82,17 +82,17 @@ class EmbeddingReindexServiceTest {
                 upload("failed", FileUpload.VECTORIZATION_STATUS_FAILED)
         ));
         List<DocumentVector> f1Chunks = List.of(chunk("f1", 0), chunk("f1", 1), chunk("f1", 2));
-        when(documentVectorRepository.findByFileMd5OrderByChunkIdAsc("f1")).thenReturn(f1Chunks);
-        when(documentVectorRepository.findByFileMd5OrderByChunkIdAsc("f2")).thenReturn(List.of());
-        when(documentVectorRepository.countByFileMd5("f1")).thenReturn(3L);
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc("f1", "u1")).thenReturn(f1Chunks);
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc("f2", "u1")).thenReturn(List.of());
+        when(documentVectorRepository.countByFileMd5AndUserId("f1", "u1")).thenReturn(3L);
         when(embeddingClient.embedWithProvider(anyList(), eq("system-reindex"), any(), eq(NEW))).thenAnswer(invocation -> {
             List<?> texts = invocation.getArgument(0);
             return new EmbeddingClient.EmbeddingUsageResult(
                     texts.stream().map(t -> new float[]{1f, 2f}).toList(), 10, NEW_VERSION);
         });
         // 第一轮时新索引里没有 f1，写入后后续轮次视为已完成
-        when(esService.countByFileMd5(NEW_INDEX, "f1")).thenReturn(0L, 3L);
-        when(esService.countByFileMd5AndModelVersion(NEW_INDEX, "f1", NEW_VERSION)).thenReturn(0L, 3L);
+        when(esService.countByFileMd5AndUserId(NEW_INDEX, "f1", "u1")).thenReturn(0L, 3L);
+        when(esService.countByFileMd5AndUserIdAndModelVersion(NEW_INDEX, "f1", "u1", NEW_VERSION)).thenReturn(0L, 3L);
         when(indexManager.count(NEW_INDEX)).thenReturn(3L);
     }
 
@@ -117,7 +117,7 @@ class EmbeddingReindexServiceTest {
         verify(esService, times(2)).bulkIndex(eq(NEW_INDEX), batches.capture());
         assertEquals(List.of(2, 1), batches.getAllValues().stream().map(List::size).toList());
         EsDocument first = batches.getAllValues().get(0).get(0);
-        assertEquals("f1_0", first.getId());
+        assertEquals("f1_u1_0", first.getId());
         assertEquals(NEW_VERSION, first.getModelVersion());
         assertEquals("u1", first.getUserId());
         assertEquals("org", first.getOrgTag());
@@ -136,7 +136,7 @@ class EmbeddingReindexServiceTest {
         contextualProperties.setEnabled(true);
         List<DocumentVector> f1Chunks = List.of(chunk("f1", 0), chunk("f1", 1), chunk("f1", 2));
         f1Chunks.get(0).setChunkContext("出自《部署手册》第 2 章端口配置。");
-        when(documentVectorRepository.findByFileMd5OrderByChunkIdAsc("f1")).thenReturn(f1Chunks);
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc("f1", "u1")).thenReturn(f1Chunks);
 
         service.startRebuild("zhipu", false, "admin");
 
@@ -155,7 +155,7 @@ class EmbeddingReindexServiceTest {
     void rebuildIgnoresStoredContextsWhenContextualRetrievalDisabled() throws Exception {
         List<DocumentVector> f1Chunks = List.of(chunk("f1", 0), chunk("f1", 1), chunk("f1", 2));
         f1Chunks.get(0).setChunkContext("旧说明");
-        when(documentVectorRepository.findByFileMd5OrderByChunkIdAsc("f1")).thenReturn(f1Chunks);
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc("f1", "u1")).thenReturn(f1Chunks);
 
         service.startRebuild("zhipu", false, "admin");
 
@@ -221,10 +221,37 @@ class EmbeddingReindexServiceTest {
     }
 
     @Test
+    void sameFileUploadedByTwoUsersIsRebuiltPerUploader() throws Exception {
+        when(fileUploadRepository.findAll()).thenReturn(List.of(
+                upload("f1", "u1", FileUpload.VECTORIZATION_STATUS_COMPLETED),
+                upload("f1", "u2", FileUpload.VECTORIZATION_STATUS_COMPLETED)
+        ));
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc("f1", "u2"))
+                .thenReturn(List.of(chunk("f1", "u2", 0), chunk("f1", "u2", 1), chunk("f1", "u2", 2)));
+        when(documentVectorRepository.countByFileMd5AndUserId("f1", "u2")).thenReturn(3L);
+        when(esService.countByFileMd5AndUserId(NEW_INDEX, "f1", "u2")).thenReturn(0L, 3L);
+        when(esService.countByFileMd5AndUserIdAndModelVersion(NEW_INDEX, "f1", "u2", NEW_VERSION)).thenReturn(0L, 3L);
+        when(indexManager.count(NEW_INDEX)).thenReturn(6L);
+
+        service.startRebuild("zhipu", false, "admin");
+
+        EmbeddingReindexService.RebuildStatus status = service.getStatus().orElseThrow();
+        assertEquals(EmbeddingReindexService.RebuildState.SUCCEEDED, status.state(), status.message());
+        assertEquals(6, status.expectedChunks());
+        ArgumentCaptor<List<EsDocument>> batches = ArgumentCaptor.forClass(List.class);
+        verify(esService, times(4)).bulkIndex(eq(NEW_INDEX), batches.capture());
+        List<String> ids = batches.getAllValues().stream().flatMap(List::stream).map(EsDocument::getId).toList();
+        assertEquals(List.of("f1_u1_0", "f1_u1_1", "f1_u1_2", "f1_u2_0", "f1_u2_1", "f1_u2_2"), ids);
+        // 每个上传者的那一份只清理自己的旧数据
+        verify(esService).deleteByFileMd5AndUserId(NEW_INDEX, "f1", "u1");
+        verify(esService).deleteByFileMd5AndUserId(NEW_INDEX, "f1", "u2");
+    }
+
+    @Test
     void alreadyCompleteFilesAreSkippedOnRerun() throws Exception {
         when(indexManager.indexExists(NEW_INDEX)).thenReturn(true);
-        when(esService.countByFileMd5(NEW_INDEX, "f1")).thenReturn(3L);
-        when(esService.countByFileMd5AndModelVersion(NEW_INDEX, "f1", NEW_VERSION)).thenReturn(3L);
+        when(esService.countByFileMd5AndUserId(NEW_INDEX, "f1", "u1")).thenReturn(3L);
+        when(esService.countByFileMd5AndUserIdAndModelVersion(NEW_INDEX, "f1", "u1", NEW_VERSION)).thenReturn(3L);
 
         service.startRebuild("zhipu", false, "admin");
 
@@ -278,19 +305,28 @@ class EmbeddingReindexServiceTest {
     }
 
     private static FileUpload upload(String md5, String vectorizationStatus) {
+        return upload(md5, "u1", vectorizationStatus);
+    }
+
+    private static FileUpload upload(String md5, String userId, String vectorizationStatus) {
         FileUpload upload = new FileUpload();
         upload.setFileMd5(md5);
+        upload.setUserId(userId);
         upload.setStatus(FileUpload.STATUS_COMPLETED);
         upload.setVectorizationStatus(vectorizationStatus);
         return upload;
     }
 
     private static DocumentVector chunk(String md5, int chunkId) {
+        return chunk(md5, "u1", chunkId);
+    }
+
+    private static DocumentVector chunk(String md5, String userId, int chunkId) {
         DocumentVector vector = new DocumentVector();
         vector.setFileMd5(md5);
         vector.setChunkId(chunkId);
         vector.setTextContent("text-" + chunkId);
-        vector.setUserId("u1");
+        vector.setUserId(userId);
         vector.setOrgTag("org");
         vector.setPublic(false);
         return vector;

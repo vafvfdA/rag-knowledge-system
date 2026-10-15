@@ -51,29 +51,30 @@ public class DocumentConflictDetectionService {
             return;
         }
         try {
-            executor.execute(() -> scanQuietly(event.fileMd5()));
+            executor.execute(() -> scanQuietly(event.fileMd5(), event.userId()));
         } catch (Exception e) {
             logger.warn("冲突检测任务提交失败，跳过: fileMd5={}, error={}", event.fileMd5(), e.getMessage());
         }
     }
 
-    void scanQuietly(String fileMd5) {
-        if (!scanning.add(fileMd5)) {
+    void scanQuietly(String fileMd5, String userId) {
+        String scanKey = fileMd5 + "_" + userId;
+        if (!scanning.add(scanKey)) {
             logger.info("文件正在做冲突检测，跳过重复触发: fileMd5={}", fileMd5);
             return;
         }
         try {
-            scan(fileMd5);
+            scan(fileMd5, userId);
         } catch (Exception e) {
             logger.warn("冲突检测失败，不影响文件入库: fileMd5={}", fileMd5, e);
         } finally {
-            scanning.remove(fileMd5);
+            scanning.remove(scanKey);
         }
     }
 
-    public List<DocumentConflict> scan(String fileMd5) throws Exception {
+    public List<DocumentConflict> scan(String fileMd5, String userId) throws Exception {
         long start = System.currentTimeMillis();
-        List<ConflictCandidate> candidates = candidateFinder.findCandidates(fileMd5);
+        List<ConflictCandidate> candidates = candidateFinder.findCandidates(fileMd5, userId);
         if (candidates.isEmpty()) {
             return List.of();
         }

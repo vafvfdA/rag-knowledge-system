@@ -173,7 +173,7 @@ public class EmbeddingReindexService {
             listenerGate.pause(FileProcessingListenerGate.REASON_INDEX_SWITCH);
             try {
                 progress.phase("追平增量");
-                Set<String> files = rebuildAllFiles(progress);
+                Set<FileOwner> files = rebuildAllFiles(progress);
                 progress.phase("校验");
                 validate(progress, files);
                 progress.phase("切换别名");
@@ -212,51 +212,57 @@ public class EmbeddingReindexService {
     /**
      * @return 本轮纳入重建的文件（有分块的）
      */
-    private Set<String> rebuildAllFiles(RebuildProgress progress) throws Exception {
+    private Set<FileOwner> rebuildAllFiles(RebuildProgress progress) throws Exception {
         indexManager.refresh(progress.targetIndex);
-        Set<String> fileMd5s = listIndexableFiles();
-        progress.startPass(fileMd5s.size());
-        Set<String> included = new LinkedHashSet<>();
-        for (String fileMd5 : fileMd5s) {
-            if (rebuildFile(progress, fileMd5)) {
-                included.add(fileMd5);
+        Set<FileOwner> files = listIndexableFiles();
+        progress.startPass(files.size());
+        Set<FileOwner> included = new LinkedHashSet<>();
+        for (FileOwner file : files) {
+            if (rebuildFile(progress, file)) {
+                included.add(file);
             }
             progress.processedFiles++;
         }
         return included;
     }
 
-    private Set<String> listIndexableFiles() {
-        Set<String> md5s = new LinkedHashSet<>();
+    /**
+     * 同一文件可以被多个用户各自上传，每个上传者一份独立的分块，重建按（文件, 上传者）逐份进行
+     */
+    private Set<FileOwner> listIndexableFiles() {
+        Set<FileOwner> files = new LinkedHashSet<>();
         for (FileUpload upload : fileUploadRepository.findAll()) {
             if (upload.getStatus() == FileUpload.STATUS_COMPLETED
                     && !FileUpload.VECTORIZATION_STATUS_FAILED.equals(upload.getVectorizationStatus())) {
-                md5s.add(upload.getFileMd5());
+                files.add(new FileOwner(upload.getFileMd5(), upload.getUserId()));
             }
         }
-        return md5s;
+        return files;
     }
 
     /**
      * @return 文件是否有分块（纳入校验）
      */
-    boolean rebuildFile(RebuildProgress progress, String fileMd5) throws Exception {
-        List<DocumentVector> chunks = documentVectorRepository.findByFileMd5OrderByChunkIdAsc(fileMd5);
+    boolean rebuildFile(RebuildProgress progress, FileOwner file) throws Exception {
+        String fileMd5 = file.fileMd5();
+        String userId = file.userId();
+        List<DocumentVector> chunks = documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId);
         if (chunks.isEmpty()) {
             progress.skippedFiles++;
             return false;
         }
-        long total = elasticsearchService.countByFileMd5(progress.targetIndex, fileMd5);
-        long withTargetModel = elasticsearchService.countByFileMd5AndModelVersion(progress.targetIndex, fileMd5, progress.targetVersion);
+        long total = elasticsearchService.countByFileMd5AndUserId(progress.targetIndex, fileMd5, userId);
+        long withTargetModel = elasticsearchService.countByFileMd5AndUserIdAndModelVersion(
+                progress.targetIndex, fileMd5, userId, progress.targetVersion);
         if (total == chunks.size() && withTargetModel == chunks.size()) {
             return true;
         }
 
-        elasticsearchService.deleteByFileMd5(progress.targetIndex, fileMd5);
+        elasticsearchService.deleteByFileMd5AndUserId(progress.targetIndex, fileMd5, userId);
         // 上下文说明只和分块内容有关、与 embedding 模型无关，重建时复用 MySQL 里已生成的说明，不重新调用 LLM；
         // 拼法与入库链路一致（ContextualChunkText），功能关闭时两边都按原文建索引
         boolean contextual = contextualProperties != null && contextualProperties.isEnabled();
-        String fileName = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5)
+        String fileName = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
                 .map(FileUpload::getFileName)
                 .orElse(null);
         int batchSize = Math.max(properties.getBatchSize(), 1);
@@ -274,7 +280,7 @@ public class EmbeddingReindexService {
             for (int i = 0; i < batch.size(); i++) {
                 DocumentVector chunk = batch.get(i);
                 docs.add(new EsDocument(
-                        fileMd5 + "_" + chunk.getChunkId(),
+                        EsDocument.idOf(fileMd5, userId, chunk.getChunkId()),
                         fileMd5,
                         chunk.getChunkId(),
                         chunk.getTextContent(),
@@ -327,11 +333,11 @@ public class EmbeddingReindexService {
         return false;
     }
 
-    void validate(RebuildProgress progress, Set<String> files) throws Exception {
+    void validate(RebuildProgress progress, Set<FileOwner> files) throws Exception {
         indexManager.refresh(progress.targetIndex);
         long expected = 0;
-        for (String fileMd5 : files) {
-            expected += documentVectorRepository.countByFileMd5(fileMd5);
+        for (FileOwner file : files) {
+            expected += documentVectorRepository.countByFileMd5AndUserId(file.fileMd5(), file.userId());
         }
         long actual = indexManager.count(progress.targetIndex);
         progress.expectedChunks = expected;
@@ -466,5 +472,11 @@ public class EmbeddingReindexService {
                     totalFiles, processedFiles, skippedFiles, indexedChunks, expectedChunks, actualChunks,
                     message, startedAt, finishedAt);
         }
+    }
+
+    /**
+     * 一份待重建的文件：同一文件被多个用户上传时，每个上传者各有一份分块和索引
+     */
+    record FileOwner(String fileMd5, String userId) {
     }
 }

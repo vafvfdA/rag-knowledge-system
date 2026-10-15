@@ -74,15 +74,15 @@ class VectorizationServiceTest {
         verify(elasticsearchService, times(3)).bulkIndex(batches.capture());
         assertEquals(List.of(10, 10, 5), batches.getAllValues().stream().map(List::size).toList());
         EsDocument first = batches.getAllValues().get(0).get(0);
-        assertEquals("md5_0", first.getId(), "固定 ID，重试时覆盖而不是重复写入");
+        assertEquals("md5_u1_0", first.getId(), "固定 ID 且带上传者，重试时覆盖而不是重复写入，也不会覆盖别人上传的同一文件");
         assertEquals(MODEL_VERSION, first.getModelVersion());
         assertEquals("org", first.getOrgTag());
-        assertEquals("md5_24", batches.getAllValues().get(2).get(4).getId());
+        assertEquals("md5_u1_24", batches.getAllValues().get(2).get(4).getId());
 
         // 每一批都是"读分块 → embedding → 写 ES"之后才读下一批
         InOrder order = inOrder(documentVectorRepository, embeddingClient, elasticsearchService);
         for (int page = 0; page < 3; page++) {
-            order.verify(documentVectorRepository).findByFileMd5OrderByChunkIdAsc(eq("md5"), eq(PageRequest.of(page, 10)));
+            order.verify(documentVectorRepository).findByFileMd5AndUserIdOrderByChunkIdAsc(eq("md5"), eq("u1"), eq(PageRequest.of(page, 10)));
             order.verify(embeddingClient).embedWithProvider(anyList(), eq("u1"), any(), eq(PROVIDER));
             order.verify(elasticsearchService).bulkIndex(anyList());
         }
@@ -110,8 +110,8 @@ class VectorizationServiceTest {
         service.vectorizeWithUsage("md5", "u1", "org", true, "u1");
 
         InOrder order = inOrder(chunkContextService, documentVectorRepository);
-        order.verify(chunkContextService).ensureContexts("md5");
-        order.verify(documentVectorRepository).findByFileMd5OrderByChunkIdAsc(eq("md5"), any(Pageable.class));
+        order.verify(chunkContextService).ensureContexts("md5", "u1");
+        order.verify(documentVectorRepository).findByFileMd5AndUserIdOrderByChunkIdAsc(eq("md5"), eq("u1"), any(Pageable.class));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> texts = ArgumentCaptor.forClass(List.class);
         verify(embeddingClient).embedWithProvider(texts.capture(), eq("u1"), any(), eq(PROVIDER));
@@ -127,7 +127,7 @@ class VectorizationServiceTest {
     @Test
     void contextGenerationFailureStillIndexesChunks() {
         when(chunkContextService.isEnabled()).thenReturn(true);
-        when(chunkContextService.ensureContexts("md5")).thenThrow(new IllegalStateException("llm down"));
+        when(chunkContextService.ensureContexts("md5", "u1")).thenThrow(new IllegalStateException("llm down"));
         stubChunks(3);
 
         VectorizationService.VectorizationUsageResult result = service.vectorizeWithUsage("md5", "u1", "org", true, "u1");
@@ -145,7 +145,7 @@ class VectorizationServiceTest {
 
         service.vectorizeWithUsage("md5", "u1", "org", true, "u1");
 
-        verify(chunkContextService, never()).ensureContexts(any());
+        verify(chunkContextService, never()).ensureContexts(any(), any());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<EsDocument>> batches = ArgumentCaptor.forClass(List.class);
         verify(elasticsearchService).bulkIndex(batches.capture());
@@ -167,8 +167,8 @@ class VectorizationServiceTest {
     }
 
     private void stubChunks(int total, String context) {
-        when(documentVectorRepository.findByFileMd5OrderByChunkIdAsc(eq("md5"), any(Pageable.class))).thenAnswer(invocation -> {
-            Pageable pageable = invocation.getArgument(1);
+        when(documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(eq("md5"), eq("u1"), any(Pageable.class))).thenAnswer(invocation -> {
+            Pageable pageable = invocation.getArgument(2);
             int from = (int) pageable.getOffset();
             int to = Math.min(from + pageable.getPageSize(), total);
             List<DocumentVector> content = IntStream.range(Math.min(from, total), to)

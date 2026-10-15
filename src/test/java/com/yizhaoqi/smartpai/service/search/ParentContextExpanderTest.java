@@ -38,9 +38,9 @@ class ParentContextExpanderTest {
         for (int id = 1; id <= 6; id++) {
             chunks.add(chunk("md5", id, "第" + id + "块。"));
         }
-        when(repository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(eq("md5"), anyInt(), anyInt())).thenAnswer(invocation -> {
-            int from = invocation.getArgument(1);
-            int to = invocation.getArgument(2);
+        when(repository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(eq("md5"), eq("7"), anyInt(), anyInt())).thenAnswer(invocation -> {
+            int from = invocation.getArgument(2);
+            int to = invocation.getArgument(3);
             return chunks.stream().filter(c -> c.getChunkId() >= from && c.getChunkId() <= to).toList();
         });
     }
@@ -71,7 +71,7 @@ class ParentContextExpanderTest {
         assertEquals("md5#2-4", expanded.get(1).getParentKey(), "第 4 块已在第 3 块的父块里，复用同一个父块");
         assertEquals(expanded.get(0).getParentContext(), expanded.get(1).getParentContext());
         assertNull(expanded.get(2).getParentContext(), "总预算用完后剩余命中只给小分块");
-        verify(repository, never()).findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc("md5", 3, 5);
+        verify(repository, never()).findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc("md5", "7", 3, 5);
     }
 
     @Test
@@ -97,7 +97,7 @@ class ParentContextExpanderTest {
     @Test
     void disabledOrMissingChunksLeaveHitsUntouched() {
         SearchResult orphan = hit("gone", 1, null);
-        when(repository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(eq("gone"), anyInt(), anyInt())).thenReturn(List.of());
+        when(repository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(eq("gone"), eq("7"), anyInt(), anyInt())).thenReturn(List.of());
         assertSame(orphan, expander.expand(List.of(orphan)).get(0));
 
         properties.setEnabled(false);
@@ -107,14 +107,14 @@ class ParentContextExpanderTest {
 
     @Test
     void repositoryFailureFallsBackToSmallChunk() {
-        when(repository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(eq("broken"), anyInt(), anyInt()))
+        when(repository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(eq("broken"), eq("7"), anyInt(), anyInt()))
                 .thenThrow(new IllegalStateException("db down"));
 
         SearchResult result = expander.expand(List.of(hit("broken", 1, null))).get(0);
 
         assertNull(result.getParentContext());
         assertTrue(expander.expand(List.of()).isEmpty());
-        verify(repository, never()).findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(eq("other"), anyInt(), anyInt());
+        verify(repository, never()).findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(eq("other"), eq("7"), anyInt(), anyInt());
     }
 
     @Test

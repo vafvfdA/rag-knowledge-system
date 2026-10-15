@@ -90,11 +90,11 @@ public class ChunkContextService {
     /**
      * 为文件中还没有上下文说明的分块生成说明。功能关闭时直接返回。
      */
-    public ContextualizationResult ensureContexts(String fileMd5) {
+    public ContextualizationResult ensureContexts(String fileMd5, String userId) {
         if (!properties.isEnabled()) {
             return ContextualizationResult.EMPTY;
         }
-        String title = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5)
+        String title = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
                 .map(FileUpload::getFileName)
                 .orElse(fileMd5);
         int batchSize = Math.max(properties.getChunksPerRequest(), 1);
@@ -104,13 +104,13 @@ public class ChunkContextService {
 
         Pageable page = PageRequest.of(0, batchSize);
         while (true) {
-            Slice<DocumentVector> slice = documentVectorRepository.findByFileMd5OrderByChunkIdAsc(fileMd5, page);
+            Slice<DocumentVector> slice = documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId, page);
             List<DocumentVector> pending = slice.getContent().stream()
                     .filter(chunk -> chunk.getChunkContext() == null || chunk.getChunkContext().isBlank())
                     .filter(chunk -> chunk.getTextContent() != null && !chunk.getTextContent().isBlank())
                     .toList();
             if (!pending.isEmpty()) {
-                inFlight.addLast(submit(fileMd5, title, pending));
+                inFlight.addLast(submit(fileMd5, userId, title, pending));
                 tally.requested += pending.size();
                 while (inFlight.size() >= maxInFlight) {
                     apply(fileMd5, inFlight.removeFirst(), tally);
@@ -131,12 +131,12 @@ public class ChunkContextService {
         return result;
     }
 
-    private PendingBatch submit(String fileMd5, String title, List<DocumentVector> pending) {
+    private PendingBatch submit(String fileMd5, String userId, String title, List<DocumentVector> pending) {
         int first = pending.get(0).getChunkId();
         int last = pending.get(pending.size() - 1).getChunkId();
         int neighbours = Math.max(properties.getNeighbourChunks(), 0);
-        List<DocumentVector> window = documentVectorRepository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(
-                fileMd5, first - neighbours, last + neighbours);
+        List<DocumentVector> window = documentVectorRepository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(
+                fileMd5, userId, first - neighbours, last + neighbours);
         Set<Integer> targetIds = new LinkedHashSet<>();
         pending.forEach(chunk -> targetIds.add(chunk.getChunkId()));
         String message = ContextWindowBuilder.build(title, window.isEmpty() ? pending : window, targetIds,

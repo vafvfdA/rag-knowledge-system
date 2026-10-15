@@ -12,10 +12,12 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 
 /**
- * Hibernate ddl-auto=update 只会新增列和约束，不会删除旧约束，这里补上老库升级需要的两步：
+ * Hibernate ddl-auto=update 只会新增列和约束，不会删除旧约束，这里补上老库升级需要的三步：
  * 1. 删除 chunk_info 旧的 (file_md5, chunk_index) 唯一键，否则两个用户上传同一个文件仍会互相冲突；
- * 2. 给升级前遗留的分片记录回填 user_id。
- * 另外检查 document_vectors 的 (file_md5, chunk_id) 唯一键是否建成功，有重复数据建不上时提示执行迁移脚本。
+ * 2. 给升级前遗留的分片记录回填 user_id；
+ * 3. 删除 document_vectors 旧的 (file_md5, chunk_id) 唯一键，分块改为按 (file_md5, user_id, chunk_id) 隔离，
+ *    否则第二个用户处理同一文件时插入分块会撞上旧唯一键。
+ * 另外检查 document_vectors 的新唯一键是否建成功，有重复数据建不上时提示执行迁移脚本。
  * 只处理 MySQL，全部操作可重复执行
  */
 @Component
@@ -24,6 +26,9 @@ public class LegacySchemaMigration implements ApplicationRunner {
 
     private static final Logger logger = LoggerFactory.getLogger(LegacySchemaMigration.class);
     private static final String MIGRATION_SCRIPT = "docs/databases/migrations/2026-10-06-file-processing-reliability.sql";
+    private static final String PER_USER_INDEX_SCRIPT = "docs/databases/migrations/2026-10-15-per-user-index-isolation.sql";
+    private static final String DOCUMENT_VECTOR_KEY = "uk_document_vectors_md5_user_chunk";
+    private static final String LEGACY_DOCUMENT_VECTOR_KEY = "uk_document_vectors_md5_chunk";
 
     private final DataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
@@ -41,6 +46,7 @@ public class LegacySchemaMigration implements ApplicationRunner {
             }
             dropLegacyChunkUniqueKey();
             backfillChunkUserId();
+            dropLegacyDocumentVectorUniqueKey();
             checkDocumentVectorUniqueKey();
         } catch (Exception e) {
             logger.warn("旧表结构升级检查失败，请手动执行 {}: {}", MIGRATION_SCRIPT, e.getMessage());
@@ -70,17 +76,27 @@ public class LegacySchemaMigration implements ApplicationRunner {
         }
     }
 
+    /**
+     * 旧唯一键比新唯一键更严格，只有新唯一键已经建好才删旧的，保证任何时刻都至少有一个唯一键兜底
+     */
+    private void dropLegacyDocumentVectorUniqueKey() {
+        if (indexExists("document_vectors", LEGACY_DOCUMENT_VECTOR_KEY) && indexExists("document_vectors", DOCUMENT_VECTOR_KEY)) {
+            jdbcTemplate.execute("ALTER TABLE document_vectors DROP INDEX " + LEGACY_DOCUMENT_VECTOR_KEY);
+            logger.info("已删除 document_vectors 旧唯一键 {}，分块改为按上传者隔离", LEGACY_DOCUMENT_VECTOR_KEY);
+        }
+    }
+
     private void checkDocumentVectorUniqueKey() {
-        if (indexExists("document_vectors", "uk_document_vectors_md5_chunk")) {
+        if (indexExists("document_vectors", DOCUMENT_VECTOR_KEY)) {
             return;
         }
         Integer duplicates = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM (
-                  SELECT file_md5, chunk_id FROM document_vectors GROUP BY file_md5, chunk_id HAVING COUNT(*) > 1
+                  SELECT file_md5, user_id, chunk_id FROM document_vectors GROUP BY file_md5, user_id, chunk_id HAVING COUNT(*) > 1
                 ) d
                 """, Integer.class);
-        logger.warn("document_vectors 缺少 (file_md5, chunk_id) 唯一键，存在 {} 组重复分块，请执行 {} 去重后重启",
-                duplicates, MIGRATION_SCRIPT);
+        logger.warn("document_vectors 缺少 (file_md5, user_id, chunk_id) 唯一键，存在 {} 组重复分块，请执行 {} 后重启",
+                duplicates, PER_USER_INDEX_SCRIPT);
     }
 
     private boolean indexExists(String table, String index) {

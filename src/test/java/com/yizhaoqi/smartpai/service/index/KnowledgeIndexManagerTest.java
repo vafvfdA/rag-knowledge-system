@@ -1,11 +1,15 @@
 package com.yizhaoqi.smartpai.service.index;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yizhaoqi.smartpai.entity.EsDocument;
+import com.yizhaoqi.smartpai.service.HybridSearchService;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -45,9 +49,29 @@ class KnowledgeIndexManagerTest {
     }
 
     @Test
+    void publicFlagIsDeclaredUnderTheFieldNameActuallyWrittenAndFiltered() throws Exception {
+        JsonNode properties = objectMapper.readTree(manager.buildMappingJson(2048, Map.of()))
+                .path("mappings").path("properties");
+        assertEquals("boolean", properties.path(EsDocument.FIELD_PUBLIC).path("type").asText());
+        assertTrue(properties.path("isPublic").isMissingNode(), "旧模板声明的 isPublic 从来没有数据写入");
+
+        // 写入：EsDocument 序列化出来的字段名
+        EsDocument doc = new EsDocument("id", "md5", 0, "text", null, null, null, "v1", "7", "dept", true);
+        JsonNode written = objectMapper.valueToTree(doc);
+        assertTrue(written.path(EsDocument.FIELD_PUBLIC).asBoolean());
+        assertFalse(written.has("isPublic"));
+        assertTrue(objectMapper.treeToValue(written, EsDocument.class).isPublic(), "读回时同一个字段");
+
+        // 过滤：检索和冲突检测共用的权限过滤
+        Query filter = HybridSearchService.buildPermissionFilter("7", List.of());
+        assertEquals(EsDocument.FIELD_PUBLIC, filter.bool().should().get(1).term().field());
+    }
+
+    @Test
     void onlyMissingNonVectorFieldsAreAppendedToExistingIndex() throws Exception {
+        // 旧索引：旧模板声明了 isPublic，实际写入的 public 由动态映射建成 boolean
         Set<String> oldIndexFields = Set.of("fileMd5", "chunkId", "pageNumber", "anchorText", "textContent",
-                "vector", "modelVersion", "userId", "orgTag", "isPublic");
+                "vector", "modelVersion", "userId", "orgTag", "isPublic", "public");
 
         var missing = manager.missingTemplateFields(oldIndexFields);
 

@@ -34,16 +34,16 @@ class DocumentConflictDetectionServiceTest {
     @Test
     void disabledDetectionDoesNothing() throws Exception {
         properties.setEnabled(false);
-        service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5"));
+        service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5", "u1"));
 
-        verify(finder, never()).findCandidates(anyString());
+        verify(finder, never()).findCandidates(anyString(), anyString());
     }
 
     @Test
     void scanFailureIsSwallowedSoIngestionIsNotAffected() throws Exception {
-        when(finder.findCandidates("md5")).thenThrow(new RuntimeException("es down"));
+        when(finder.findCandidates("md5", "u1")).thenThrow(new RuntimeException("es down"));
 
-        assertDoesNotThrow(() -> service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5")));
+        assertDoesNotThrow(() -> service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5", "u1")));
         verify(conflictService, never()).recordCandidates(anyList());
     }
 
@@ -51,15 +51,15 @@ class DocumentConflictDetectionServiceTest {
     void executorRejectionIsSwallowed() {
         assertDoesNotThrow(() -> service(task -> {
             throw new RejectedExecutionException("full");
-        }).onDocumentVectorized(new DocumentVectorizedEvent("md5")));
+        }).onDocumentVectorized(new DocumentVectorizedEvent("md5", "u1")));
     }
 
     @Test
     void candidatesAreRecordedWithoutLlmWhenConfirmDisabled() throws Exception {
         List<ConflictCandidate> candidates = List.of(candidate());
-        when(finder.findCandidates("md5")).thenReturn(candidates);
+        when(finder.findCandidates("md5", "u1")).thenReturn(candidates);
 
-        service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5"));
+        service(Runnable::run).onDocumentVectorized(new DocumentVectorizedEvent("md5", "u1"));
 
         verify(conflictService).recordCandidates(candidates);
         verify(router, never()).completeReActTurn(anyString(), anyList(), anyList(), anyInt(), eq(ModelCallPriority.BACKGROUND));

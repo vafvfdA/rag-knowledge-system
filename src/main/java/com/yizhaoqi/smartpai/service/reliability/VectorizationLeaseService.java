@@ -68,7 +68,7 @@ public class VectorizationLeaseService {
                 .orElse(now);
         logger.info("已认领向量化任务: fileMd5={}, fileUploadId={}, taskType={}", task.getFileMd5(), fileUpload.getId(), task.getTaskType());
         statusNotifier.notifyChanged(fileUpload.getId());
-        return Optional.of(new VectorizationLease(fileUpload.getId(), fileUpload.getFileMd5(), claimedAt));
+        return Optional.of(new VectorizationLease(fileUpload.getId(), fileUpload.getFileMd5(), fileUpload.getUserId(), claimedAt));
     }
 
     /**

@@ -78,8 +78,9 @@ public class ParentContextExpander {
         }
         List<DocumentVector> window;
         try {
-            window = documentVectorRepository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(
-                    hit.getFileMd5(), hit.getChunkId() - neighbours, hit.getChunkId() + neighbours);
+            // 相邻分块取命中分块所属上传者的那一份，同一文件被多人上传时不会混进别人的分块
+            window = documentVectorRepository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(
+                    hit.getFileMd5(), hit.getUserId(), hit.getChunkId() - neighbours, hit.getChunkId() + neighbours);
         } catch (Exception e) {
             logger.warn("读取相邻分块失败，只使用命中分块: fileMd5={}, chunkId={}, error={}",
                     hit.getFileMd5(), hit.getChunkId(), e.getMessage());

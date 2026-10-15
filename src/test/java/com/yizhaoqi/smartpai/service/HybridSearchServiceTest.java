@@ -347,6 +347,35 @@ class HybridSearchServiceTest {
     }
 
     @Test
+    void sameChunkUploadedByTwoUsersIsReturnedOnce() {
+        // 同一文件被 7 和 8 各自上传：ES 里两份分块 ID 不同、内容相同，当前用户对两份都有权限
+        EsDocument mine = new EsDocument(EsDocument.idOf("md5", "7", 2), "md5", 2, "共享原文", null, null, null, "v1", "7", "dept-a", false);
+        EsDocument theirs = new EsDocument(EsDocument.idOf("md5", "8", 2), "md5", 2, "共享原文", null, null, null, "v1", "8", "company", true);
+        bm25Hits = List.of(hitOf(mine), hitOf(theirs), hit("kw", 1));
+        knnHits = List.of(hitOf(theirs), hitOf(mine));
+        when(rerankClient.rerank(anyString(), anyList())).thenThrow(new IllegalStateException("rerank down"));
+        properties.setRrfScoreThreshold(0);
+
+        List<SearchResult> results = service.searchWithPermission("q", "7", 5);
+
+        assertEquals(List.of(2, 1), results.stream().map(SearchResult::getChunkId).toList(), "同一段原文只占一个名额");
+        assertEquals(1.0 / 61 + 1.0 / 61, results.get(0).getRawScore(), 1e-12, "两路各取最靠前的名次");
+    }
+
+    @Test
+    void textOnlyFallbackAlsoDeduplicatesSameChunk() {
+        knnFailure = new RuntimeException("knn down");
+        bm25Failure = new RuntimeException("bm25 down");
+        EsDocument mine = new EsDocument(EsDocument.idOf("md5", "7", 2), "md5", 2, "共享原文", null, null, null, "v1", "7", "dept-a", false);
+        EsDocument theirs = new EsDocument(EsDocument.idOf("md5", "8", 2), "md5", 2, "共享原文", null, null, null, "v1", "8", "company", true);
+        bm25Hits = List.of(hitOf(mine), hitOf(theirs), hit("kw", 1));
+
+        List<SearchResult> results = service.searchWithPermission("q", "7", 5);
+
+        assertEquals(List.of(2, 1), results.stream().map(SearchResult::getChunkId).toList());
+    }
+
+    @Test
     void recallWindowIsBoundedByConfig() {
         assertEquals(150, service.recallWindow(5));
         assertEquals(300, service.recallWindow(20));
@@ -363,6 +392,10 @@ class HybridSearchServiceTest {
         assertEquals("orgTag", should.get(2).terms().field());
         assertEquals(2, should.get(2).terms().terms().value().size());
         assertEquals("1", filter.bool().minimumShouldMatch());
+    }
+
+    private static Hit<EsDocument> hitOf(EsDocument doc) {
+        return Hit.of(h -> h.index("knowledge_base_v1").id(doc.getId()).score(1.0).source(doc));
     }
 
     private static Hit<EsDocument> hit(String id, int chunkId) {

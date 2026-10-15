@@ -69,22 +69,25 @@ public class FileProcessingConsumer {
             return;
         }
         VectorizationLease lease = claimed.get();
+        // 分块和索引按上传者隔离，以认领到的上传记录为准（旧消息可能没有 userId）
+        String ownerUserId = lease.userId();
 
         try (InputStream fileStream = openSourceStream(task)) {
-            // 先清理上一次处理留下的分块和索引，重复投递、中途失败重试都从干净状态重新解析，不会插入重复分块
-            documentService.clearIndexedData(task.getFileMd5());
+            // 先清理这个上传者上一次处理留下的分块和索引，重复投递、中途失败重试都从干净状态重新解析，不会插入重复分块；
+            // 其他用户上传的同一文件不受影响
+            documentService.clearIndexedData(task.getFileMd5(), ownerUserId);
 
             parseService.parseAndSave(task.getFileMd5(), fileStream,
-                    task.getUserId(), task.getOrgTag(), task.isPublic());
+                    ownerUserId, task.getOrgTag(), task.isPublic());
             log.info("文件解析完成，fileMd5: {}", task.getFileMd5());
             leaseService.heartbeat(lease);
 
             String requesterId = task.getRequesterId() == null || task.getRequesterId().isBlank()
-                    ? task.getUserId()
+                    ? ownerUserId
                     : task.getRequesterId();
             VectorizationService.VectorizationUsageResult vectorizationResult = vectorizationService.vectorizeWithUsage(
                     task.getFileMd5(),
-                    task.getUserId(),
+                    ownerUserId,
                     task.getOrgTag(),
                     task.isPublic(),
                     requesterId,
@@ -92,7 +95,7 @@ public class FileProcessingConsumer {
             );
             if (leaseService.complete(lease, vectorizationResult)) {
                 log.info("向量化完成，fileMd5: {}", task.getFileMd5());
-                publishVectorized(task.getFileMd5());
+                publishVectorized(task.getFileMd5(), ownerUserId);
             }
         } catch (VectorizationLeaseLostException e) {
             // 任务已被定时任务改回待处理并重新投递，交给新的认领者，这条消息正常提交
@@ -124,12 +127,12 @@ public class FileProcessingConsumer {
     /**
      * 通知冲突检测等后置任务。后置任务异步执行，这里任何异常都不能影响入库结果和 Kafka 提交。
      */
-    private void publishVectorized(String fileMd5) {
+    private void publishVectorized(String fileMd5, String userId) {
         if (eventPublisher == null) {
             return;
         }
         try {
-            eventPublisher.publishEvent(new DocumentVectorizedEvent(fileMd5));
+            eventPublisher.publishEvent(new DocumentVectorizedEvent(fileMd5, userId));
         } catch (Exception e) {
             log.warn("发布向量化完成事件失败，忽略: fileMd5={}, error={}", fileMd5, e.getMessage());
         }

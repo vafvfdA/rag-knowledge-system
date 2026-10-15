@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.CountResponse;
@@ -69,22 +70,23 @@ public class ElasticsearchService {
     }
 
     /**
-     * 根据file_md5删除文档。
+     * 删除某个上传者的文件分块，不影响其他用户上传的同一文件。
      * 同时清理所有版本索引（线上、重建中、保留用于回滚的旧索引），避免回滚后已删除的文档"复活"。
      *
      * @param fileMd5 文件指纹
+     * @param userId  上传者 ID
      */
-    public void deleteByFileMd5(String fileMd5) {
-        deleteByFileMd5(KnowledgeIndexNames.ALL_INDICES_PATTERN, fileMd5);
+    public void deleteByFileMd5AndUserId(String fileMd5, String userId) {
+        deleteByFileMd5AndUserId(KnowledgeIndexNames.ALL_INDICES_PATTERN, fileMd5, userId);
     }
 
-    public void deleteByFileMd5(String index, String fileMd5) {
+    public void deleteByFileMd5AndUserId(String index, String fileMd5, String userId) {
         try {
             DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
                     .index(index)
                     .allowNoIndices(true)
                     .ignoreUnavailable(true)
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
+                    .query(fileOwnerQuery(fileMd5, userId))
             );
             esClient.deleteByQuery(request);
         } catch (Exception e) {
@@ -92,15 +94,15 @@ public class ElasticsearchService {
         }
     }
 
-    public long countByFileMd5(String fileMd5) {
-        return countByFileMd5(KnowledgeIndexNames.ALIAS, fileMd5);
+    public long countByFileMd5AndUserId(String fileMd5, String userId) {
+        return countByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, fileMd5, userId);
     }
 
-    public long countByFileMd5(String index, String fileMd5) {
+    public long countByFileMd5AndUserId(String index, String fileMd5, String userId) {
         try {
             CountResponse response = esClient.count(c -> c
                     .index(index)
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
+                    .query(fileOwnerQuery(fileMd5, userId))
             );
             return response.count();
         } catch (Exception e) {
@@ -109,19 +111,28 @@ public class ElasticsearchService {
     }
 
     /**
-     * 统计指定索引中某文件由指定 embedding 模型版本生成的分块数，用于重建任务的幂等续建判断
+     * 统计指定索引中某上传者的文件由指定 embedding 模型版本生成的分块数，用于重建任务的幂等续建判断
      */
-    public long countByFileMd5AndModelVersion(String index, String fileMd5, String modelVersion) {
+    public long countByFileMd5AndUserIdAndModelVersion(String index, String fileMd5, String userId, String modelVersion) {
         try {
             CountResponse response = esClient.count(c -> c
                     .index(index)
                     .query(q -> q.bool(b -> b
-                            .filter(f -> f.term(t -> t.field("fileMd5").value(fileMd5)))
+                            .filter(fileOwnerQuery(fileMd5, userId))
                             .filter(f -> f.term(t -> t.field("modelVersion").value(modelVersion)))))
             );
             return response.count();
         } catch (Exception e) {
             throw new RuntimeException("统计文档失败", e);
         }
+    }
+
+    /**
+     * 某个上传者的某个文件：fileMd5 和 userId 同时匹配
+     */
+    static Query fileOwnerQuery(String fileMd5, String userId) {
+        return Query.of(q -> q.bool(b -> b
+                .filter(f -> f.term(t -> t.field("fileMd5").value(fileMd5)))
+                .filter(f -> f.term(t -> t.field("userId").value(userId)))));
     }
 }

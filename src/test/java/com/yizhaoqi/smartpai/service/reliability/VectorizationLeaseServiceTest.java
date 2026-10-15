@@ -42,6 +42,8 @@ class VectorizationLeaseServiceTest {
         VectorizationLease lease = service.claim(task(FileProcessingTask.TASK_TYPE_REINDEX)).orElseThrow();
         // 认领凭证取数据库里存下的值
         assertEquals(stored, lease.claimedAt());
+        // 分块和索引按认领到的上传记录的上传者隔离
+        assertEquals("1", lease.userId());
     }
 
     @Test
@@ -55,7 +57,7 @@ class VectorizationLeaseServiceTest {
 
     @Test
     void heartbeatWithStaleClaimThrowsLeaseLost() {
-        VectorizationLease lease = new VectorizationLease(5L, "md5", LocalDateTime.now());
+        VectorizationLease lease = new VectorizationLease(5L, "md5", "u1", LocalDateTime.now());
         when(repository.heartbeatVectorization(eq(5L), eq(lease.claimedAt()), any())).thenReturn(0);
 
         assertThrows(VectorizationLeaseLostException.class, () -> service.heartbeat(lease));

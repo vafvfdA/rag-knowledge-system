@@ -47,8 +47,8 @@ public class ConflictCandidateFinder {
         this.properties = properties;
     }
 
-    public List<ConflictCandidate> findCandidates(String fileMd5) throws IOException {
-        List<EsDocument> newChunks = loadNewChunks(fileMd5);
+    public List<ConflictCandidate> findCandidates(String fileMd5, String userId) throws IOException {
+        List<EsDocument> newChunks = loadNewChunks(fileMd5, userId);
         if (newChunks.isEmpty()) {
             logger.info("冲突检测跳过：未在知识库中找到文件分块, fileMd5={}", fileMd5);
             return List.of();
@@ -114,16 +114,16 @@ public class ConflictCandidateFinder {
     }
 
     /**
-     * 按 chunkId 顺序取前 N 个分块，再按确定性 ID（fileMd5_chunkId）从 ES 批量取回向量。
+     * 按 chunkId 顺序取该上传者的前 N 个分块，再按确定性 ID（fileMd5_userId_chunkId）从 ES 批量取回向量。
      * mget 是实时读取，不依赖索引 refresh，刚写入的分块也能取到。
      */
-    List<EsDocument> loadNewChunks(String fileMd5) throws IOException {
+    List<EsDocument> loadNewChunks(String fileMd5, String userId) throws IOException {
         int limit = Math.max(properties.getMaxChunksPerFile(), 1);
         List<String> ids = documentVectorRepository
-                .findByFileMd5OrderByChunkIdAsc(fileMd5, PageRequest.of(0, limit))
+                .findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId, PageRequest.of(0, limit))
                 .getContent().stream()
                 .map(DocumentVector::getChunkId)
-                .map(chunkId -> fileMd5 + "_" + chunkId)
+                .map(chunkId -> EsDocument.idOf(fileMd5, userId, chunkId))
                 .toList();
         if (ids.isEmpty()) {
             return List.of();

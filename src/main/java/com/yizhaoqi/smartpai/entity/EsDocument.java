@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.entity;
 
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 /**
@@ -22,7 +23,13 @@ public class EsDocument {
     private String modelVersion;   // 向量生成模型版本
     private String userId;         // 上传用户ID
     private String orgTag;         // 组织标签
+    // 字段名固定为 public（与 mapping、权限过滤一致）；不加注解时 Jackson 也会从 isPublic()/setPublic() 推出 public，
+    // 这里显式写出来，避免以后改成包装类型 Boolean 时悄悄变成 isPublic
+    @JsonProperty(FIELD_PUBLIC)
     private boolean isPublic;      // 是否公开
+
+    /** ES 里的公开标记字段名 */
+    public static final String FIELD_PUBLIC = "public";
 
     /**
      * 默认构造函数，用于Jackson反序列化
@@ -60,6 +67,13 @@ public class EsDocument {
         this.orgTag = orgTag;
         this.isPublic = isPublic;
     }
-    
 
+    /**
+     * ES 文档 ID：fileMd5_userId_chunkId。
+     * 同一文件可以被多个用户各自上传，每个上传者一份独立的分块和索引，ID 带上 userId 才不会互相覆盖权限字段；
+     * ID 固定不变，中途失败后重试写入会覆盖已写入的批次，不会产生重复文档
+     */
+    public static String idOf(String fileMd5, String userId, int chunkId) {
+        return fileMd5 + "_" + userId + "_" + chunkId;
+    }
 }

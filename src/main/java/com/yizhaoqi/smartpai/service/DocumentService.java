@@ -105,18 +105,17 @@ public class DocumentService {
     private ApplicationEventPublisher eventPublisher;
 
     /**
-     * 删除文档及其相关数据
-     * 该方法将删除:
-     * 1. FileUpload记录
-     * 2. DocumentVector记录
-     * 3. MinIO中的文件
-     * 4. Elasticsearch中的向量数据
+     * 删除某个用户上传的文档及其相关数据。同一文件可以被多个用户各自上传，这里只删当前用户这一份：
+     * 1. Elasticsearch 中该用户的分块
+     * 2. 该用户的 DocumentVector、分片元数据和 FileUpload 记录
+     * 3. MinIO 合并文件按 MD5 存放、所有上传者共用一份，最后一个上传者删除时才删除
      *
      * @param fileMd5 文件MD5
+     * @param userId  上传者 ID
      */
     @Transactional
     public void deleteDocument(String fileMd5, String userId) {
-        logger.info("开始删除文档: {}", fileMd5);
+        logger.info("开始删除文档: fileMd5={}, userId={}", fileMd5, userId);
         
         try {
             // 获取文件信息以获取文件名
@@ -125,77 +124,91 @@ public class DocumentService {
             
             // 1. 删除Elasticsearch中的数据
             try {
-                elasticsearchService.deleteByFileMd5(fileMd5);
-                logger.info("成功从Elasticsearch删除文档: {}", fileMd5);
+                elasticsearchService.deleteByFileMd5AndUserId(fileMd5, userId);
+                logger.info("成功从Elasticsearch删除文档: fileMd5={}, userId={}", fileMd5, userId);
             } catch (Exception e) {
-                logger.error("从Elasticsearch删除文档时出错: {}", fileMd5, e);
+                logger.error("从Elasticsearch删除文档时出错: fileMd5={}, userId={}", fileMd5, userId, e);
                 // 继续删除其他数据
             }
-            
-            // 2. 删除MinIO中的文件（使用MD5作为对象路径）
-            try {
-                String objectName = "merged/" + fileUpload.getFileMd5();
-                minioClient.removeObject(
-                        RemoveObjectArgs.builder()
-                                .bucket("uploads")
-                                .object(objectName)
-                                .build()
-                );
-                logger.info("成功从MinIO删除文件: {}", objectName);
-            } catch (Exception e) {
-                logger.warn("使用MD5路径删除文件失败，尝试使用文件名路径: {}", fileMd5);
-                // 降级：尝试使用旧的文件名路径（兼容旧数据）
-                try {
-                    String oldObjectName = "merged/" + fileUpload.getFileName();
-                    minioClient.removeObject(
-                            RemoveObjectArgs.builder()
-                                    .bucket("uploads")
-                                    .object(oldObjectName)
-                                    .build()
-                    );
-                    logger.info("使用旧路径成功从MinIO删除文件: {}", oldObjectName);
-                } catch (Exception ex) {
-                    logger.error("从MinIO删除文件时出错（新旧路径都失败）: {}", fileMd5, ex);
-                    // 继续删除其他数据
-                }
-            }
 
-            invalidatePdfSinglePagePreviewCache(fileMd5);
-            
-            // 3. 删除DocumentVector记录
+            // 2. 删除DocumentVector记录
             try {
-                documentVectorRepository.deleteByFileMd5(fileMd5);
-                logger.info("成功删除文档向量记录: {}", fileMd5);
+                documentVectorRepository.deleteByFileMd5AndUserId(fileMd5, userId);
+                logger.info("成功删除文档向量记录: fileMd5={}, userId={}", fileMd5, userId);
             } catch (Exception e) {
-                logger.error("删除文档向量记录时出错: {}", fileMd5, e);
+                logger.error("删除文档向量记录时出错: fileMd5={}, userId={}", fileMd5, userId, e);
                 // 继续删除其他数据
             }
 
             // 删除分片元数据，避免同 MD5 文件再次上传时误判分片已经存在
             try {
-                int deletedChunkRows = chunkInfoRepository.deleteByFileMd5(fileMd5);
-                logger.info("成功删除文档分片元数据: fileMd5={}, deletedRows={}", fileMd5, deletedChunkRows);
+                int deletedChunkRows = chunkInfoRepository.deleteByFileMd5AndUserId(fileMd5, userId);
+                logger.info("成功删除文档分片元数据: fileMd5={}, userId={}, deletedRows={}", fileMd5, userId, deletedChunkRows);
             } catch (Exception e) {
-                logger.error("删除文档分片元数据时出错: {}", fileMd5, e);
+                logger.error("删除文档分片元数据时出错: fileMd5={}, userId={}", fileMd5, userId, e);
                 // 继续删除其他数据
             }
             
-            // 4. 删除FileUpload记录
-            fileUploadRepository.deleteByFileMd5(fileMd5);
-            logger.info("成功删除文件上传记录: {}", fileMd5);
+            // 3. 删除FileUpload记录
+            fileUploadRepository.deleteByFileMd5AndUserId(fileMd5, userId);
+            logger.info("成功删除文件上传记录: fileMd5={}, userId={}", fileMd5, userId);
+
+            // 4. 其他用户还上传过同一文件时保留 MinIO 合并文件
+            long remainingOwners = fileUploadRepository.countByFileMd5(fileMd5);
+            if (remainingOwners == 0) {
+                removeMergedObject(fileUpload);
+            } else {
+                logger.info("其他用户仍上传过该文件，保留 MinIO 合并文件: fileMd5={}, remainingRecords={}", fileMd5, remainingOwners);
+            }
+            invalidatePdfSinglePagePreviewCache(fileMd5);
             
-            logger.info("文档删除完成: {}", fileMd5);
+            logger.info("文档删除完成: fileMd5={}, userId={}", fileMd5, userId);
         } catch (Exception e) {
             logger.error("删除文档过程中发生错误: {}", fileMd5, e);
             throw new RuntimeException("删除文档失败: " + e.getMessage(), e);
         }
     }
 
-    @Transactional
-    public VectorizationService.VectorizationUsageResult reindexDocument(String fileMd5, String requesterId) {
-        logger.info("开始重建文档索引: fileMd5={}, requesterId={}", fileMd5, requesterId);
+    private void removeMergedObject(FileUpload fileUpload) {
+        String fileMd5 = fileUpload.getFileMd5();
+        try {
+            String objectName = "merged/" + fileMd5;
+            minioClient.removeObject(
+                    RemoveObjectArgs.builder()
+                            .bucket("uploads")
+                            .object(objectName)
+                            .build()
+            );
+            logger.info("成功从MinIO删除文件: {}", objectName);
+        } catch (Exception e) {
+            logger.warn("使用MD5路径删除文件失败，尝试使用文件名路径: {}", fileMd5);
+            // 降级：尝试使用旧的文件名路径（兼容旧数据）
+            try {
+                String oldObjectName = "merged/" + fileUpload.getFileName();
+                minioClient.removeObject(
+                        RemoveObjectArgs.builder()
+                                .bucket("uploads")
+                                .object(oldObjectName)
+                                .build()
+                );
+                logger.info("使用旧路径成功从MinIO删除文件: {}", oldObjectName);
+            } catch (Exception ex) {
+                logger.error("从MinIO删除文件时出错（新旧路径都失败）: {}", fileMd5, ex);
+            }
+        }
+    }
 
-        FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5)
+    /**
+     * 重建某个上传者那一份文档的分块和索引，不影响其他用户上传的同一文件
+     *
+     * @param ownerUserId 文件上传者 ID（管理员替别人重建时与 requesterId 不同）
+     * @param requesterId 发起重建的用户 ID，embedding 用量记在他名下
+     */
+    @Transactional
+    public VectorizationService.VectorizationUsageResult reindexDocument(String fileMd5, String ownerUserId, String requesterId) {
+        logger.info("开始重建文档索引: fileMd5={}, ownerUserId={}, requesterId={}", fileMd5, ownerUserId, requesterId);
+
+        FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, ownerUserId)
                 .orElseThrow(() -> new RuntimeException("文件不存在"));
 
         markVectorizationProcessing(fileUpload, true);
@@ -203,13 +216,13 @@ public class DocumentService {
         try (InputStream fileStream = uploadService.getMergedFileStream(fileMd5)) {
             try {
                 // 只清理线上别名，保留旧版本索引中的数据用于回滚
-                elasticsearchService.deleteByFileMd5(KnowledgeIndexNames.ALIAS, fileMd5);
-                logger.info("重建前已清理 Elasticsearch 文档: {}", fileMd5);
+                elasticsearchService.deleteByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, fileMd5, ownerUserId);
+                logger.info("重建前已清理 Elasticsearch 文档: fileMd5={}, userId={}", fileMd5, ownerUserId);
             } catch (Exception e) {
                 logger.warn("重建前清理 Elasticsearch 失败: fileMd5={}, error={}", fileMd5, e.getMessage());
             }
 
-            documentVectorRepository.deleteByFileMd5(fileMd5);
+            documentVectorRepository.deleteByFileMd5AndUserId(fileMd5, ownerUserId);
             invalidatePdfSinglePagePreviewCache(fileMd5);
 
             parseService.parseAndSave(
@@ -228,7 +241,7 @@ public class DocumentService {
                     requesterId
             );
             markVectorizationCompleted(fileUpload, result);
-            publishVectorized(fileMd5);
+            publishVectorized(fileMd5, fileUpload.getUserId());
 
             logger.info(
                     "文档索引重建完成: fileMd5={}, actualTokens={}, actualChunkCount={}",
@@ -251,31 +264,32 @@ public class DocumentService {
     /**
      * 通知冲突检测等后置任务；监听方在事务提交后异步执行，这里的异常不能影响重建结果
      */
-    private void publishVectorized(String fileMd5) {
+    private void publishVectorized(String fileMd5, String userId) {
         if (eventPublisher == null) {
             return;
         }
         try {
-            eventPublisher.publishEvent(new DocumentVectorizedEvent(fileMd5));
+            eventPublisher.publishEvent(new DocumentVectorizedEvent(fileMd5, userId));
         } catch (Exception e) {
             logger.warn("发布向量化完成事件失败，忽略: fileMd5={}, error={}", fileMd5, e.getMessage());
         }
     }
 
     /**
-     * 清理文件已有的分块和索引，供重新解析前调用，保证重复处理不会产生重复分块。
+     * 清理某个上传者的文件已有分块和索引，供重新解析前调用，保证重复处理不会产生重复分块；
+     * 只清理这个上传者的，其他用户上传的同一文件不受影响。
      * ES 只清理线上别名，保留旧版本索引中的数据用于回滚；ES 清理失败直接抛出，让任务重试而不是带着旧数据继续
      */
-    public void clearIndexedData(String fileMd5) {
-        elasticsearchService.deleteByFileMd5(KnowledgeIndexNames.ALIAS, fileMd5);
-        documentVectorRepository.deleteByFileMd5(fileMd5);
+    public void clearIndexedData(String fileMd5, String userId) {
+        elasticsearchService.deleteByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, fileMd5, userId);
+        documentVectorRepository.deleteByFileMd5AndUserId(fileMd5, userId);
         invalidatePdfSinglePagePreviewCache(fileMd5);
-        logger.info("已清理文件旧分块和索引: fileMd5={}", fileMd5);
+        logger.info("已清理文件旧分块和索引: fileMd5={}, userId={}", fileMd5, userId);
     }
 
     @Transactional
-    public FileUpload enqueueAsyncVectorizationRetry(String fileMd5, String requesterId) {
-        FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5)
+    public FileUpload enqueueAsyncVectorizationRetry(String fileMd5, String ownerUserId, String requesterId) {
+        FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, ownerUserId)
                 .orElseThrow(() -> new RuntimeException("文件不存在"));
 
         FileProcessingTask task = new FileProcessingTask(
@@ -292,7 +306,7 @@ public class DocumentService {
         // 状态改成待处理和待投递消息同一事务提交，提交后再投递 Kafka
         fileProcessingOutboxService.enqueueVectorization(fileUpload, task, true);
 
-        logger.info("已提交异步向量化重试任务: fileMd5={}, requesterId={}", fileMd5, requesterId);
+        logger.info("已提交异步向量化重试任务: fileMd5={}, ownerUserId={}, requesterId={}", fileMd5, ownerUserId, requesterId);
         return fileUpload;
     }
 
@@ -545,8 +559,8 @@ public class DocumentService {
                 changed = true;
             } else {
                 long vectorCount = vectorCountCache.computeIfAbsent(
-                        file.getFileMd5(),
-                        documentVectorRepository::countByFileMd5
+                        file.getFileMd5() + "_" + file.getUserId(),
+                        ignored -> documentVectorRepository.countByFileMd5AndUserId(file.getFileMd5(), file.getUserId())
                 );
                 if (vectorCount > 0) {
                     file.setVectorizationStatus(FileUpload.VECTORIZATION_STATUS_COMPLETED);

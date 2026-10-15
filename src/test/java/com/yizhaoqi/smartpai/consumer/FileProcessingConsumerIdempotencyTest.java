@@ -38,7 +38,7 @@ class FileProcessingConsumerIdempotencyTest {
     private final DocumentService documentService = mock(DocumentService.class);
     private final VectorizationLeaseService leaseService = mock(VectorizationLeaseService.class);
     private final UploadService uploadService = mock(UploadService.class);
-    private final VectorizationLease lease = new VectorizationLease(1L, "md5", LocalDateTime.now());
+    private final VectorizationLease lease = new VectorizationLease(1L, "md5", "1", LocalDateTime.now());
     private FileProcessingConsumer consumer;
 
     @BeforeEach
@@ -67,7 +67,7 @@ class FileProcessingConsumerIdempotencyTest {
         consumer.processTask(task());
 
         InOrder inOrder = inOrder(documentService, parseService, vectorizationService, leaseService);
-        inOrder.verify(documentService).clearIndexedData("md5");
+        inOrder.verify(documentService).clearIndexedData("md5", "1");
         inOrder.verify(parseService).parseAndSave(eq("md5"), any(), eq("1"), eq("TEAM"), eq(false));
         inOrder.verify(leaseService).heartbeat(lease);
         inOrder.verify(vectorizationService).vectorizeWithUsage(eq("md5"), eq("1"), eq("TEAM"), eq(false), eq("1"), any(Runnable.class));
@@ -88,7 +88,7 @@ class FileProcessingConsumerIdempotencyTest {
     @Test
     void processingFailureMarksFailedAndRethrowsForKafkaRetry() throws Exception {
         when(leaseService.claim(any())).thenReturn(Optional.of(lease));
-        doThrow(new RuntimeException("es down")).when(documentService).clearIndexedData("md5");
+        doThrow(new RuntimeException("es down")).when(documentService).clearIndexedData("md5", "1");
 
         assertThrows(RuntimeException.class, () -> consumer.processTask(task()));
 
@@ -106,6 +106,20 @@ class FileProcessingConsumerIdempotencyTest {
         // 不抛异常：Kafka 不会重试，也不会进死信队列
         assertDoesNotThrow(() -> consumer.processTask(task()));
         verify(leaseService).fail(eq(lease), any(RuntimeException.class));
+    }
+
+    @Test
+    void legacyTaskWithoutUserIdUsesOwnerOfClaimedRecord() throws Exception {
+        when(leaseService.claim(any())).thenReturn(Optional.of(lease));
+        FileProcessingTask legacy = new FileProcessingTask("md5", "https://expired.example.com/merged/md5", "a.pdf", null, "TEAM", false,
+                FileProcessingTask.TASK_TYPE_UPLOAD_PROCESS, null);
+
+        consumer.processTask(legacy);
+
+        // 只清理认领到的那条上传记录的上传者的分块，其他用户上传的同一文件不受影响
+        verify(documentService).clearIndexedData("md5", "1");
+        verify(parseService).parseAndSave(eq("md5"), any(), eq("1"), eq("TEAM"), eq(false));
+        verify(vectorizationService).vectorizeWithUsage(eq("md5"), eq("1"), eq("TEAM"), eq(false), eq("1"), any(Runnable.class));
     }
 
     private FileProcessingTask task() {

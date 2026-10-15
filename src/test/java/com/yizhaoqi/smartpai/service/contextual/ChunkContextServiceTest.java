@@ -53,16 +53,16 @@ class ChunkContextServiceTest {
         FileUpload upload = new FileUpload();
         upload.setFileMd5("md5");
         upload.setFileName("部署手册.pdf");
-        when(fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc("md5")).thenReturn(Optional.of(upload));
-        when(repository.findByFileMd5OrderByChunkIdAsc(eq("md5"), any(Pageable.class))).thenAnswer(invocation -> {
-            Pageable pageable = invocation.getArgument(1);
+        when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc("md5", "u1")).thenReturn(Optional.of(upload));
+        when(repository.findByFileMd5AndUserIdOrderByChunkIdAsc(eq("md5"), eq("u1"), any(Pageable.class))).thenAnswer(invocation -> {
+            Pageable pageable = invocation.getArgument(2);
             int from = (int) Math.min(pageable.getOffset(), chunks.size());
             int to = Math.min(from + pageable.getPageSize(), chunks.size());
             return new SliceImpl<>(List.copyOf(chunks.subList(from, to)), pageable, to < chunks.size());
         });
-        when(repository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc(eq("md5"), anyInt(), anyInt())).thenAnswer(invocation -> {
-            int from = invocation.getArgument(1);
-            int to = invocation.getArgument(2);
+        when(repository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc(eq("md5"), eq("u1"), anyInt(), anyInt())).thenAnswer(invocation -> {
+            int from = invocation.getArgument(2);
+            int to = invocation.getArgument(3);
             return chunks.stream().filter(c -> c.getChunkId() >= from && c.getChunkId() <= to).toList();
         });
     }
@@ -77,7 +77,7 @@ class ChunkContextServiceTest {
             return contexts;
         });
 
-        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5");
+        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5", "u1");
 
         assertEquals(10, result.requestedChunks());
         assertEquals(10, result.generatedChunks());
@@ -85,7 +85,7 @@ class ChunkContextServiceTest {
         assertEquals("说明-7", chunks.get(6).getChunkContext());
         verify(generator, times(3)).generate(anyString(), any());
         // 第二批 5-8 的窗口带上前后各 1 个相邻分块
-        verify(repository).findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc("md5", 4, 9);
+        verify(repository).findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc("md5", "u1", 4, 9);
         verify(repository, times(3)).saveAll(any());
 
         ArgumentCaptor<String> windows = ArgumentCaptor.forClass(String.class);
@@ -100,7 +100,7 @@ class ChunkContextServiceTest {
                 .thenThrow(new IllegalStateException("llm down"))
                 .thenReturn(Map.of(5, "说明-5", 6, "说明-6"));
 
-        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5");
+        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5", "u1");
 
         assertEquals(8, result.requestedChunks());
         assertEquals(2, result.generatedChunks(), "模型漏掉的 7、8 按原文入索引");
@@ -115,7 +115,7 @@ class ChunkContextServiceTest {
         addChunks(4);
         chunks.forEach(c -> c.setChunkContext("已有"));
 
-        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5");
+        ChunkContextService.ContextualizationResult result = service.ensureContexts("md5", "u1");
 
         assertEquals(0, result.requestedChunks());
         verify(generator, never()).generate(anyString(), any());
@@ -125,7 +125,7 @@ class ChunkContextServiceTest {
     void disabledDoesNothing() {
         properties.setEnabled(false);
 
-        assertEquals(0, service.ensureContexts("md5").requestedChunks());
+        assertEquals(0, service.ensureContexts("md5", "u1").requestedChunks());
         verifyNoInteractions(generator, repository, fileUploadRepository);
     }
 

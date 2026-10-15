@@ -29,6 +29,7 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -173,7 +174,7 @@ public class HybridSearchService {
         }
 
         List<RrfFusion.Fused<Hit<EsDocument>>> fused =
-                RrfFusion.fuse(properties.getRrfK(), Hit::id, bm25.hits(), knn.hits());
+                RrfFusion.fuse(properties.getRrfK(), HybridSearchService::chunkKey, bm25.hits(), knn.hits());
         logger.debug("召回完成: mode={}, window={}, bm25={}, knn={}, fused={}",
                 recallMode, window, bm25.hits().size(), knn.hits().size(), fused.size());
 
@@ -405,7 +406,7 @@ public class HybridSearchService {
     public static Query buildPermissionFilter(String userDbId, List<String> userEffectiveTags) {
         return Query.of(q -> q.bool(b -> {
             b.should(s -> s.term(t -> t.field("userId").value(userDbId)));
-            b.should(s -> s.term(t -> t.field("public").value(true)));
+            b.should(s -> s.term(t -> t.field(EsDocument.FIELD_PUBLIC).value(true)));
             if (userEffectiveTags != null && !userEffectiveTags.isEmpty()) {
                 b.should(s -> s.terms(t -> t.field("orgTag")
                         .terms(tv -> tv.value(userEffectiveTags.stream()
@@ -445,13 +446,27 @@ public class HybridSearchService {
             }
             return s;
         });
+        Set<String> seen = new HashSet<>();
         List<SearchResult> results = esClient.search(request, EsDocument.class).hits().hits().stream()
                 .filter(hit -> hit.source() != null)
+                .filter(hit -> seen.add(chunkKey(hit)))
                 .map(hit -> toSearchResult(hit.source(), hit.score(), MODE_TEXT_ONLY))
                 .collect(Collectors.toCollection(ArrayList::new));
         logger.debug("返回纯文本搜索结果数量: {}", results.size());
         attachFileNames(results);
         return results;
+    }
+
+    /**
+     * 按内容去重的键：同一文件被多个用户各自上传时，ES 里每个上传者各有一份分块（文档 ID 不同、内容相同），
+     * 当前用户对几份都有权限时只保留排名最靠前的一份，避免同一段原文占用多个检索名额
+     */
+    static String chunkKey(Hit<EsDocument> hit) {
+        EsDocument doc = hit.source();
+        if (doc == null || doc.getFileMd5() == null || doc.getChunkId() == null) {
+            return hit.id();
+        }
+        return doc.getFileMd5() + "#" + doc.getChunkId();
     }
 
     private SearchResult toSearchResult(EsDocument doc, Double rawScore, String mode) {

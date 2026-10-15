@@ -58,7 +58,10 @@ public class HybridSearchProperties {
 
     @Data
     public static class Rerank {
-        /** 关闭后按 RRF 顺序直接截取 topK（不做阈值截断） */
+        /**
+         * 关闭后跳过精排，走与 rerank 失败、剩余时间不足相同的 RRF 兜底：按 RRF 顺序截取 topK，
+         * 仍按 rrfScoreThreshold 做阈值截断（默认 0.028，只有一路召回时阈值减半）
+         */
         private boolean enabled = true;
         /** 百炼 / DashScope 文本排序接口 */
         private String url = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank";

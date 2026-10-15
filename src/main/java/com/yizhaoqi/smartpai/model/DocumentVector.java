@@ -13,8 +13,10 @@ import java.sql.Blob;
 @Entity
 @Table(
         name = "document_vectors",
-        // 同一文件的同一分块只能有一行：Kafka 重复投递时即使清理遗漏，也会在插入时失败而不是悄悄重复
-        uniqueConstraints = @UniqueConstraint(name = "uk_document_vectors_md5_chunk", columnNames = {"file_md5", "chunk_id"})
+        // 同一文件可以被多个用户各自上传，分块按上传者隔离：每个用户的同一分块只能有一行。
+        // Kafka 重复投递时即使清理遗漏，也会在插入时失败而不是悄悄重复
+        uniqueConstraints = @UniqueConstraint(name = "uk_document_vectors_md5_user_chunk",
+                columnNames = {"file_md5", "user_id", "chunk_id"})
 )
 public class DocumentVector {
     @Id

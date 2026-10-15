@@ -66,7 +66,8 @@ public class VectorizationService {
 
     /**
      * 按批向量化并写入 Elasticsearch。
-     * 文档 ID 为 fileMd5_chunkId：中途失败后 Kafka 重试会覆盖已写入的批次，不会产生重复文档。
+     * 文档 ID 为 fileMd5_userId_chunkId：中途失败后 Kafka 重试会覆盖已写入的批次，不会产生重复文档；
+     * 带上 userId 是因为同一文件可以被多个用户各自上传，每个上传者一份独立的分块和索引。
      */
     public VectorizationUsageResult vectorizeWithUsage(String fileMd5, String userId, String orgTag, boolean isPublic, String requesterId) {
         return vectorizeWithUsage(fileMd5, userId, orgTag, isPublic, requesterId, () -> { });
@@ -85,14 +86,14 @@ public class VectorizationService {
             ModelProviderConfigService.ActiveProviderView provider =
                     modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_EMBEDDING);
             String modelVersion = EmbeddingClient.modelVersionOf(provider);
-            boolean contextual = prepareChunkContexts(fileMd5);
+            boolean contextual = prepareChunkContexts(fileMd5, userId);
             String fileName = resolveFileName(fileMd5, userId);
 
             int totalTokens = 0;
             int totalChunks = 0;
             Pageable page = PageRequest.of(0, Math.max(batchSize, 1));
             while (true) {
-                Slice<DocumentVector> slice = documentVectorRepository.findByFileMd5OrderByChunkIdAsc(fileMd5, page);
+                Slice<DocumentVector> slice = documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId, page);
                 List<DocumentVector> chunks = slice.getContent();
                 if (!chunks.isEmpty()) {
                     totalTokens += embedAndIndexBatch(fileMd5, fileName, chunks, userId, orgTag, isPublic, requesterId, provider,
@@ -129,12 +130,12 @@ public class VectorizationService {
      *
      * @return 本次建索引是否使用上下文说明
      */
-    private boolean prepareChunkContexts(String fileMd5) {
+    private boolean prepareChunkContexts(String fileMd5, String userId) {
         if (chunkContextService == null || !chunkContextService.isEnabled()) {
             return false;
         }
         try {
-            chunkContextService.ensureContexts(fileMd5);
+            chunkContextService.ensureContexts(fileMd5, userId);
         } catch (Exception e) {
             logger.warn("分块上下文说明生成异常，已生成的说明照常使用，其余分块按原文入索引: fileMd5={}, error={}",
                     fileMd5, e.getMessage());
@@ -181,7 +182,7 @@ public class VectorizationService {
         for (int i = 0; i < chunks.size(); i++) {
             DocumentVector chunk = chunks.get(i);
             esDocuments.add(new EsDocument(
-                    fileMd5 + "_" + chunk.getChunkId(),
+                    EsDocument.idOf(fileMd5, userId, chunk.getChunkId()),
                     fileMd5,
                     chunk.getChunkId(),
                     chunk.getTextContent(),

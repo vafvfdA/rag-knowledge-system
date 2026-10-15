@@ -101,7 +101,7 @@ class RagEvalCaseRunnerTest {
     void generationAndJudgeSeeParentBlockWhileRetrievalMetricsUseSmallChunk() throws Exception {
         parentProperties.setEnabled(true);
         when(searchService.searchWithTrace("端口？", "7", 3)).thenReturn(trace(List.of(result("m1", "config.pdf", "HYBRID"))));
-        when(documentVectorRepository.findByFileMd5AndChunkIdBetweenOrderByChunkIdAsc("m1", 0, 2)).thenReturn(List.of(
+        when(documentVectorRepository.findByFileMd5AndUserIdAndChunkIdBetweenOrderByChunkIdAsc("m1", "7", 0, 2)).thenReturn(List.of(
                 chunk("m1", 1, "端口配置为 8080"), chunk("m1", 2, "修改端口后需要重启服务。")));
         llmReplies.add("端口是 8080，修改后需要重启（来源#1: config.pdf）");
         llmReplies.add("{\"score\": 5, \"correct\": true, \"reason\": \"一致\"}");

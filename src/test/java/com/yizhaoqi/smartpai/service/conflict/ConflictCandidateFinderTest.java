@@ -16,6 +16,7 @@ import com.yizhaoqi.smartpai.model.DocumentVector;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.SliceImpl;
 
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ConflictCandidateFinderTest {
@@ -118,7 +120,7 @@ class ConflictCandidateFinderTest {
                     hit(doc("old-b", 1, "年假天数按工龄计算，满 10 年可休 15 天。"), 0.99)));
         });
 
-        List<ConflictCandidate> candidates = finder.findCandidates(NEW_MD5);
+        List<ConflictCandidate> candidates = finder.findCandidates(NEW_MD5, "7");
 
         // 同一分块对只记一次；达到单文件上限后不再扫描第 3 个分块
         assertEquals(2, candidates.size());
@@ -132,11 +134,23 @@ class ConflictCandidateFinderTest {
     }
 
     @Test
+    void newChunksAreLoadedByIdsOfTheirUploader() throws Exception {
+        stubNewChunks(doc(NEW_MD5, 1, PORT_8080), doc(NEW_MD5, 2, PORT_8080));
+
+        finder.loadNewChunks(NEW_MD5, "7");
+
+        ArgumentCaptor<MgetRequest> request = ArgumentCaptor.forClass(MgetRequest.class);
+        verify(esClient).mget(request.capture(), eq(EsDocument.class));
+        // 同一文件被多人上传时每人一份，只取这次入库的上传者那一份
+        assertEquals(List.of(NEW_MD5 + "_7_1", NEW_MD5 + "_7_2"), request.getValue().ids());
+    }
+
+    @Test
     void findCandidatesReturnsEmptyWhenFileHasNoChunks() throws Exception {
-        when(vectorRepository.findByFileMd5OrderByChunkIdAsc(eq(NEW_MD5), any(Pageable.class)))
+        when(vectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(eq(NEW_MD5), eq("7"), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(List.of()));
 
-        assertTrue(finder.findCandidates(NEW_MD5).isEmpty());
+        assertTrue(finder.findCandidates(NEW_MD5, "7").isEmpty());
     }
 
     private void stubNewChunks(EsDocument... docs) throws Exception {
@@ -151,14 +165,14 @@ class ConflictCandidateFinderTest {
                     .index("knowledge_base_v1").id(doc.getId()).found(true).source(doc).build();
             items.add(new MultiGetResponseItem.Builder<EsDocument>().result(result).build());
         }
-        when(vectorRepository.findByFileMd5OrderByChunkIdAsc(eq(NEW_MD5), any(Pageable.class)))
+        when(vectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(eq(NEW_MD5), eq("7"), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(vectors));
         when(esClient.mget(any(MgetRequest.class), eq(EsDocument.class)))
                 .thenReturn(new MgetResponse.Builder<EsDocument>().docs(items).build());
     }
 
     private static EsDocument doc(String md5, int chunkId, String text) {
-        return new EsDocument(md5 + "_" + chunkId, md5, chunkId, text, null, null,
+        return new EsDocument(EsDocument.idOf(md5, "7", chunkId), md5, chunkId, text, null, null,
                 new float[]{0.1f, 0.2f}, "v1", "7", "dept-a", false);
     }
 

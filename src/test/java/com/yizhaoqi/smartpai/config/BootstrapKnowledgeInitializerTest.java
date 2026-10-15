@@ -87,9 +87,9 @@ class BootstrapKnowledgeInitializerTest {
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.of(existingFile));
         when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(1L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(2L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(2L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, "1")).thenReturn(2L);
+        when(elasticsearchService.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
 
         initializer.run();
 
@@ -111,9 +111,9 @@ class BootstrapKnowledgeInitializerTest {
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.empty());
         when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(0L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(0L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(0L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(0L);
+        when(documentVectorRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(0L);
+        when(documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, "1")).thenReturn(0L);
+        when(elasticsearchService.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(0L);
         doNothing().when(vectorizationService).vectorize(fileMd5, "1", "default", true, "system-bootstrap");
         when(minioClient.putObject(any(PutObjectArgs.class))).thenReturn(null);
 
@@ -164,9 +164,9 @@ class BootstrapKnowledgeInitializerTest {
         when(fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, "1"))
                 .thenReturn(Optional.of(newest));
         when(fileUploadRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(1L);
-        when(documentVectorRepository.countByFileMd5(fileMd5)).thenReturn(2L);
-        when(documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5)).thenReturn(2L);
-        when(elasticsearchService.countByFileMd5(fileMd5)).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
+        when(documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, "1")).thenReturn(2L);
+        when(elasticsearchService.countByFileMd5AndUserId(fileMd5, "1")).thenReturn(2L);
 
         initializer.run();
 
