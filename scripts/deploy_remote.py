@@ -150,6 +150,44 @@ def db_backup(env, target):
     return {'database': name, 'sha256': digest(target), 'bytes': target.stat().st_size}
 
 
+def ensure_libreoffice(env, log_path):
+    """Install before cutover; use distro repositories, then prove headless conversion works."""
+    command = env.get('FILE_PARSING_ARTIFACTS_OFFICE_COMMAND', 'soffice')
+    if not shutil.which(command):
+        if command != 'soffice':
+            raise RuntimeError('Configured LibreOffice executable is missing: ' + command)
+        prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+        if not prefix or shutil.which('sudo'):
+            if shutil.which('apt-get'):
+                commands = [['apt-get', 'update'], ['apt-get', 'install', '-y', '--no-install-recommends',
+                    'libreoffice-writer', 'libreoffice-calc', 'libreoffice-impress', 'fonts-noto-cjk']]
+            elif shutil.which('dnf') or shutil.which('yum'):
+                manager = 'dnf' if shutil.which('dnf') else 'yum'
+                commands = [[manager, 'install', '-y', 'libreoffice-writer', 'libreoffice-calc',
+                    'libreoffice-impress', 'google-noto-sans-cjk-fonts']]
+            else:
+                raise RuntimeError('No supported package manager for automatic LibreOffice installation')
+            with open(log_path, 'ab') as log:
+                for cmd in commands:
+                    subprocess.run(prefix + cmd, check=True, timeout=1200, stdout=log, stderr=log,
+                                   env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'))
+        else:
+            raise RuntimeError('LibreOffice installation requires root or passwordless sudo')
+    if not shutil.which(command):
+        raise RuntimeError('LibreOffice installation did not provide soffice')
+    with tempfile.TemporaryDirectory(prefix='paismart-office-check-') as td:
+        root = Path(td)
+        (root / 'check.txt').write_text('PaiSmart Office conversion check\n', encoding='utf-8')
+        with open(log_path, 'ab') as log:
+            subprocess.run([command, '-env:UserInstallation=' + (root / 'profile').as_uri(),
+                            '--headless', '--convert-to', 'pdf', '--outdir', td, str(root / 'check.txt')],
+                           check=True, timeout=120, stdout=log, stderr=log)
+        pdf = root / 'check.pdf'
+        if not pdf.is_file() or not pdf.read_bytes().startswith(b'%PDF-'):
+            raise RuntimeError('LibreOffice headless PDF self-test failed; service untouched')
+    return {'command': command, 'conversion': 'verified'}
+
+
 def assert_pid(backend):
     pid = int((backend / 'pid.log').read_text().strip())
     raw = Path('/proc/{}/cmdline'.format(pid)).read_bytes().split(b'\0')
@@ -277,7 +315,9 @@ class Release:
                 raise RuntimeError('Uploaded artifact hash mismatch: ' + name)
         self.probe()
         _, cmd = assert_pid(self.backend)
+        office = ensure_libreoffice(self.env, self.directory / 'office-install.log')
         info = {'cmd': cmd, 'env_sha256': digest(self.backend / '.env'),
+                'libreoffice': office,
                 'old_jar_sha256': digest(self.backend / JAR),
                 'old_index_sha256': digest(self.frontend / 'dist/index.html')}
         # Unique directory, no cleanup of prior releases or backups.

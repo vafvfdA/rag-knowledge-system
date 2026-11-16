@@ -145,7 +145,7 @@
   - 评测（只跑检索，50 题）：所有组合的最终 Recall@5 都是 76.1%，最终顺序由重排序决定，差异只出现在 BM25 这一路。`minimum_should_match` 30% 让 3 道口语化长问句（para）的相关分块掉出 BM25 前 50，召回阶段 Recall@50 从 100% 降到 97.8%，默认不开；短语加分 1.5 没有可测量的影响，默认不开；文件名权重越大 BM25 排序越差（权重 2 时 BM25 MRR 0.591→0.560），因为本地知识库的文件名不具描述性（paismart.pdf 这类），加权会把同一文件的所有分块一起抬高。默认取 0.5（BM25 MRR 0.587，基本无损）
   - 局限：评测集里没有"按标题找文档"的问题，文件名加分的收益这次没法量化，只验证了不伤现有效果；本地开发库的旧索引里 `fileName` 早先被动态映射成了标准分词（不是 IK），无法原地改分词器，本地评测是在标准分词上做的。生产索引原来没有这个字段，发布后会按模板建成 IK
 - [x] **评测补 NDCG 与分阶段指标**（文章 04 题）
-  - 现状：`RetrievalMetrics.java:12-20` 只有 Recall@K（命中率口径）、MRR、文档覆盖率；评测集 `eval/paismart-eval-v1.jsonl` 50 题；只评最终结果，召回阶段（RRF 前 50 条）和精排阶段的效果没有分开看
+  - 现状：`RetrievalMetrics.java:12-20` 只有 Recall@K（按命中率计算）、MRR、文档覆盖率；评测集 `eval/paismart-eval-v1.jsonl` 50 题；只评最终结果，召回阶段（RRF 前 50 条）和精排阶段的效果没有分开看
   - 目标：加 NDCG@K，并分别统计召回阶段的 Recall@50 和精排阶段的 NDCG@5，这样调召回窗口和调重排序能分开判断收益；阈值 0.0 和 0.1 的 Recall 和 MRR 完全相同，但逐题对比 0.1 仍在过滤前五名里的低分噪声（两道 RustFS 题 0.1 下返回 2 条，0 下多出 3 条 0.06 到 0.09 分的无关分块），现有指标只看第一个相关结果，反映不出这类差别，分阶段指标之外还要补一个看噪声的指标（如 Precision@K）
   - 完成：`HybridSearchService.searchWithTrace` 额外返回每一路前 50 条、RRF 候选（重排序的输入）和"前 topK 名里被阈值丢掉的条数"。评测每题记录：召回阶段命中、BM25 / KNN 各自的命中和首个相关名次、精排阶段 NDCG@K（二元相关，理想排序取候选池里的相关条数）、噪声指标（Precision@K、不相关条数、返回条数）、RRF 候选明细（带原始分）。报告汇总新增 `stages`，`scripts/eval_compare.py` 一并打印。评测接口新增 `retrievalOnly`：只跑检索、不生成不打分，调检索参数时一轮约 1 分钟，不花大模型 Token
   - Precision 的分母是实际返回条数而不是固定的 K：固定分母下"返回 2 条、2 条相关"和"返回 5 条、2 条相关"都是 0.4，反映不出阈值过滤噪声的效果
@@ -166,4 +166,29 @@
 - [ ] **检索模式异常时报告直接告警，评测检索不占管理员配额**（文章 03 节、08 节第 05 题）
   - 现状：报告只统计 `retrievalModeCounts`（`service/eval/EvalReportAggregator.java:59`），出现 `TEXT_ONLY` 等降级模式不会告警；评测检索的问题向量化用发起评测的管理员 id 作为请求方（`service/HybridSearchService.java:104`、`:130`），计入该用户的 Embedding 查询限流，额度用完后检索静默降级为纯文本
   - 目标：报告汇总里非 `HYBRID` 模式占比超过阈值时给出 `warning`；评测检索的向量化改用 `system-eval` 请求方并豁免按用户的次数限制（全网 token 预算仍生效），权限过滤仍按发起评测的管理员
+
+
+## 第五轮：派聪明 Agent 意图识别与幻觉治理面试 5 问（2026-10-16）
+
+来源：toBeBetterJavaer `docs/src/sidebar/itwanger/ai/paismart-agent-intent-hallucination-mianshi.md`，对照 HEAD `c2b3f839`。文章 02 题和 04 题按面试官期望的完整方案作答，下面是和源码的差距。
+
+- [ ] **用户点不满意关联问答现场落库并支持导出为离线评测集**（文章 02 题）
+  - 现状：`POST /api/v1/chat/feedback`（`controller/ChatController.java:96-139`）和 `submit_feedback` 工具（`service/AgentToolRegistry.java:135-157`）只将 `rating`、`reason`、`conversationId`、`generationId` 拼成纯文本写入 Redis Hash `feedback:{userId}`，用于后续对话在 `ChatHandler.java:732-759` 中取最新 5 条注入 System Prompt；MySQL `conversations` 表（`model/Conversation.java:16-40`）没有反馈状态字段，点踩时未关联取出 `question`、`answer`、`reference_mappings_json` 做检索/生成问题定位，也未打通回流 `paismart-eval-v1.jsonl` 的流程
+  - 目标：新增点踩持久化表（或在 `conversations` 表补反馈字段），用户提交 `bad` 反馈时按 `conversationId` / `generationId` 关联保存当时的 `question`、`answer`、`reference_mappings_json`，自动按引用是否为空、分数分布及 LLM 核验结果标记问题阶段（检索未命中 / 精排截断 / 提示词或模型生成问题），并提供后台接口将选中的点踩样本导出为评测集 JSONL 行
+- [ ] **复合问题拆解提示词引导与单轮多只读工具并行执行**（文章 04 题）
+  - 现状：`service/LlmProviderRouter.java:150-167` 和 `service/AgentToolRegistry.java:191-200` 只规定了“合并原句与等价改写”以及“先 `search_knowledge` 再 `generate_summary`”，没有显式引导模型将包含多个独立子问题的复合提问拆分为多次独立的 `search_knowledge` 调用；当模型在单轮返回多个 `ToolCallDecision` 时，`service/ChatHandler.java:293-320` 采用 `for` 循环顺序同步执行，未对只读工具做并行执行
+  - 目标：在 `LlmProviderRouter.buildReActMessages` 和 `search_knowledge` 工具描述中补充复合问题拆解说明（一句话包含多个独立实体或子问题时拆分为多次 `search_knowledge` 调用）；`ChatHandler.runReActLoop` 收到单轮多个只读工具调用（`search_knowledge`、`knowledge_stats`）时，在保留 `RequestDeadline` 作用域的前提下用线程池并行执行，汇总后再按工具调用顺序分配顺延引用编号并追加 `tool` 消息
+
+
+## 第六轮：Xiaomi-OCR-0 本地多模态文档解析与表格分块保护（2026-11-02）
+
+来源：toBeBetterJavaer `docs/src/sidebar/itwanger/ai/xiaomi-ocr-0-review.md`，对照 HEAD `c2b3f839`。文章 05 节与 06 节介绍将 Xiaomi-OCR-0 接入派聪明文档解析及分块保护的方案，下面是和源码的差距。
+
+- [ ] **PDF 与扫描件解析支持对接本地 Xiaomi-OCR-0 服务**（文章 05 节）
+  - 现状：`service/ParseService.java:129-143, 336-439` 中非 PDF 走 Apache Tika `AutoDetectParser`，PDF 走 `LiteParse` 外部进程，扫描件 OCR 仅支持配置阿里云 OCR 回调（`service/LiteParseOcrAdapterService.java`），不支持调用本机部署的 `Xiaomi-OCR-0`（vLLM / Ollama / MCP）将复杂版面、跨行表格和公式解析为带 HTML `<table>` 与 LaTeX 的结构化 Markdown
+  - 目标：在 `ParseService` 与 OCR 适配层新增本地 `Xiaomi-OCR-0` 解析通道（支持 `page` 整页与 `region` 区域双模式配置），针对扫描件、图片及包含复杂表格的 PDF 优先调用本机环回地址的 `Xiaomi-OCR-0` 接口输出结构化 Markdown
+- [ ] **父子文档切块增加 HTML `<table>` 与 LaTeX 块级公式边界保护**（文章 05 节、06 节）
+  - 现状：`service/ParseService.java:235-320` 的父子块切分逻辑按句子与字符长度窗口切分，未对 Markdown 中内嵌的 `<table>...</table>` 或 `$$...$$` 块级公式做完整标签边界保护，长表格跨分块时容易丢失表头
+  - 目标：在切块器中识别 `<table>...</table>` 与 `$$...$$` 边界，单张表格不超过父块上限时保持在同一个语义块内，超大表格按 `<tr>` 切分时自动在每个子块头部补齐 `<thead>` 表头行
+
 

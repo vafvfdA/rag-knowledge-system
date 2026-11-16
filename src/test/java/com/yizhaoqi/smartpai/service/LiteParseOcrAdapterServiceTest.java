@@ -1,97 +1,42 @@
 package com.yizhaoqi.smartpai.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yizhaoqi.smartpai.client.DeepSeekAppsClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
-
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import javax.imageio.ImageIO;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 class LiteParseOcrAdapterServiceTest {
-
-    private final ObjectMapper objectMapper = new ObjectMapper();
-
     @Test
-    void convertsAliyunBlockDetailsToLiteParseResults() throws Exception {
-        AliyunOcrService aliyunOcrService = mock(AliyunOcrService.class);
-        LiteParseOcrAdapterService service = new LiteParseOcrAdapterService(aliyunOcrService);
-        byte[] imageBytes = "fake-image".getBytes(StandardCharsets.UTF_8);
-        MockMultipartFile file = new MockMultipartFile("file", "page.png", "image/png", imageBytes);
-
-        JsonNode aliyunData = objectMapper.readTree("""
-                {
-                  "subImages": [
-                    {
-                      "blockInfo": {
-                        "blockDetails": [
-                          {
-                            "blockContent": "我靠派聪明拿到的日常实习",
-                            "blockConfidence": 99,
-                            "blockPoints": [
-                              {"x": 42, "y": 52},
-                              {"x": 540, "y": 52},
-                              {"x": 540, "y": 92},
-                              {"x": 42, "y": 92}
-                            ]
-                          },
-                          {
-                            "blockContent": "学习这么快噢直接用",
-                            "blockConfidence": 98,
-                            "blockPoints": [
-                              {"x": 41, "y": 122},
-                              {"x": 416, "y": 122},
-                              {"x": 416, "y": 162},
-                              {"x": 41, "y": 162}
-                            ]
-                          }
-                        ]
-                      }
-                    }
-                  ]
-                }
-                """);
-
-        when(aliyunOcrService.recognize(imageBytes)).thenReturn(aliyunData);
-
-        Map<String, Object> response = service.recognize(file, "zh", "token-1");
-
-        verify(aliyunOcrService).verifyCallbackToken("token-1");
-        List<?> results = assertInstanceOf(List.class, response.get("results"));
-        assertEquals(2, results.size());
-
-        Map<?, ?> first = assertInstanceOf(Map.class, results.get(0));
-        assertEquals("我靠派聪明拿到的日常实习", first.get("text"));
-        assertEquals(List.of(42.0, 52.0, 540.0, 92.0), first.get("bbox"));
-        assertEquals(0.99, (Double) first.get("confidence"), 0.0001);
+    void convertsNormalizedCoordinatesAndKeepsReadingOrder() throws Exception {
+        var ocr = mock(DeepSeekOcrService.class);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(200, 400, BufferedImage.TYPE_INT_RGB), "png", out);
+        var json = new ObjectMapper().createObjectNode();
+        json.putArray("pages").addObject().put("text", "<｜ref｜>text<｜/ref｜><｜box｜>[[100, 200, 900, 300]]<｜/box｜>第一行\n<｜ref｜>title<｜/ref｜><｜box｜>[[0, 500, 1000, 600]]<｜/box｜>第二行");
+        when(ocr.recognize(any())).thenReturn(json);
+        var service = new LiteParseOcrAdapterService(ocr);
+        var result = service.recognize(new MockMultipartFile("file", "page.png", "image/png", out.toByteArray()), "zh", "token");
+        verify(ocr).verifyCallbackToken("token");
+        var rows = (List<?>) result.get("results");
+        assertEquals(2, rows.size());
+        assertEquals("第一行", ((Map<?, ?>) rows.get(0)).get("text"));
+        assertEquals(List.of(20.0, 80.0, 180.0, 120.0), ((Map<?, ?>) rows.get(0)).get("bbox"));
     }
 
     @Test
-    void fallsBackToContentWhenBlockDetailsAreMissing() throws Exception {
-        AliyunOcrService aliyunOcrService = mock(AliyunOcrService.class);
-        LiteParseOcrAdapterService service = new LiteParseOcrAdapterService(aliyunOcrService);
-        byte[] imageBytes = "fake-image".getBytes(StandardCharsets.UTF_8);
-        MockMultipartFile file = new MockMultipartFile("file", "page.png", "image/png", imageBytes);
-
-        when(aliyunOcrService.recognize(imageBytes)).thenReturn(objectMapper.readTree("""
-                {
-                  "content": "第一行\\n第二行"
-                }
-                """));
-
-        Map<String, Object> response = service.recognize(file, null, null);
-
-        List<?> results = assertInstanceOf(List.class, response.get("results"));
-        assertEquals(2, results.size());
-        Map<?, ?> first = assertInstanceOf(Map.class, results.get(0));
-        assertEquals("第一行", first.get("text"));
-        assertEquals(List.of(0.0, 0.0, 0.0, 0.0), first.get("bbox"));
+    void rejectsTruncatedPageAndUnauthenticatedCallback() throws Exception {
+        var client = mock(DeepSeekAppsClient.class);
+        var service = new DeepSeekOcrService(client);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.verifyCallbackToken(null));
+        service.verifyCallbackToken(service.callbackToken());
+        when(client.ocr(any(), anyString())).thenReturn(new ObjectMapper().readTree("{\"pages\":[{\"text\":\"partial\",\"finish_reason\":\"length\"}]}"));
+        assertThrows(IllegalStateException.class, () -> service.recognize(new byte[]{1}));
     }
 }

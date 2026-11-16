@@ -16,6 +16,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -84,5 +86,16 @@ class DocumentServicePerUserIsolationTest {
 
         verify(elasticsearchService).deleteByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, "md5", "u2");
         verify(documentVectorRepository).deleteByFileMd5AndUserId("md5", "u2");
+    }
+
+    @Test
+    void artifactCleanupFailureKeepsSearchAndDatabaseRecordsForRetry() throws Exception {
+        var artifacts = mock(com.yizhaoqi.smartpai.service.parse.ParseArtifactStore.class);
+        ReflectionTestUtils.setField(service, "parseArtifacts", artifacts);
+        doThrow(new java.io.IOException("storage unavailable")).when(artifacts).delete("u1", "md5");
+        assertThrows(RuntimeException.class, () -> service.deleteDocument("md5", "u1"));
+        verify(elasticsearchService, never()).deleteByFileMd5AndUserId(anyString(), anyString());
+        verify(documentVectorRepository, never()).deleteByFileMd5AndUserId(anyString(), anyString());
+        verify(fileUploadRepository, never()).deleteByFileMd5AndUserId(anyString(), anyString());
     }
 }

@@ -17,6 +17,41 @@ spec.loader.exec_module(r)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_office_existing_binary_only_runs_conversion_probe(self):
+        calls = []
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            output = Path(cmd[cmd.index('--outdir') + 1])
+            (output / 'check.pdf').write_bytes(b'%PDF-1.7 test')
+        with tempfile.TemporaryDirectory() as td, patch.object(r.shutil, 'which', return_value='/usr/bin/soffice'), patch.object(r.subprocess, 'run', side_effect=run):
+            result = r.ensure_libreoffice({}, Path(td) / 'office.log')
+        self.assertEqual(result['conversion'], 'verified')
+        self.assertEqual(len(calls), 1)
+        self.assertIn('--headless', calls[0])
+
+    def test_office_missing_installs_before_conversion(self):
+        installed = False
+        calls = []
+        def which(name):
+            return '/usr/bin/' + name if name == 'apt-get' or (name == 'soffice' and installed) else None
+        def run(cmd, **kwargs):
+            nonlocal installed
+            calls.append(cmd)
+            if cmd[0] == 'apt-get' and 'install' in cmd:
+                installed = True
+            if '--convert-to' in cmd:
+                (Path(cmd[cmd.index('--outdir') + 1]) / 'check.pdf').write_bytes(b'%PDF-1.7 test')
+        with tempfile.TemporaryDirectory() as td, patch.object(r.shutil, 'which', side_effect=which), patch.object(r.os, 'geteuid', return_value=0), patch.object(r.subprocess, 'run', side_effect=run):
+            r.ensure_libreoffice({}, Path(td) / 'office.log')
+        self.assertEqual(calls[0], ['apt-get', 'update'])
+        self.assertIn('fonts-noto-cjk', calls[1])
+        self.assertIn('--convert-to', calls[2])
+
+    def test_office_failed_conversion_is_not_accepted(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(r.shutil, 'which', return_value='/usr/bin/soffice'), patch.object(r.subprocess, 'run'):
+            with self.assertRaisesRegex(RuntimeError, 'self-test failed'):
+                r.ensure_libreoffice({}, Path(td) / 'office.log')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

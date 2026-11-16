@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DocumentCharges from './document-charges.vue';
 import { computed, h, onMounted, ref } from 'vue';
 import { NTag } from 'naive-ui';
 const { userInfo } = storeToRefs(useAuthStore());
@@ -265,6 +266,7 @@ const tokenRecordColumns = computed(() => [
           </div>
         </section>
 
+        <DocumentCharges />
         <section class="profile-records">
           <h2>Token 变动记录</h2>
           <NSpin :show="tokenRecordLoading">

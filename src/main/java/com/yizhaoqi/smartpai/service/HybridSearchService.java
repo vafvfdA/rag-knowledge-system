@@ -50,6 +50,8 @@ import java.util.stream.Collectors;
  */
 @Service
 public class HybridSearchService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private DocumentVersionService documentVersions;
 
     private static final Logger logger = LoggerFactory.getLogger(HybridSearchService.class);
     public static final String MODE_HYBRID = "HYBRID";
@@ -308,6 +310,7 @@ public class HybridSearchService {
             SearchResponse<EsDocument> response = esClient.search(request, EsDocument.class);
             return response.hits().hits().stream()
                     .filter(hit -> hit.source() != null)
+                    .filter(hit -> documentVersions==null || documentVersions.searchable(hit.source().getUserId(),hit.source().getFileMd5()))
                     .toList();
         } catch (Exception e) {
             throw new IllegalStateException("召回查询失败: " + e.getMessage(), e);
@@ -450,6 +453,7 @@ public class HybridSearchService {
         List<SearchResult> results = esClient.search(request, EsDocument.class).hits().hits().stream()
                 .filter(hit -> hit.source() != null)
                 .filter(hit -> seen.add(chunkKey(hit)))
+                .filter(hit -> documentVersions==null || documentVersions.searchable(hit.source().getUserId(),hit.source().getFileMd5()))
                 .map(hit -> toSearchResult(hit.source(), hit.score(), MODE_TEXT_ONLY))
                 .collect(Collectors.toCollection(ArrayList::new));
         logger.debug("返回纯文本搜索结果数量: {}", results.size());

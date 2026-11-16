@@ -340,6 +340,7 @@ declare namespace Api {
     }
 
     interface Form {
+      replacesMd5?: string;
       orgTag: string | null;
       orgTagName: string | null;
       uploadMaxSizeBytes?: number | null;
@@ -349,6 +350,8 @@ declare namespace Api {
     }
 
     interface UploadTask {
+      replacesMd5?: string;
+      reusedEmbeddingChunks?: number;
       id?: number;
       file: File;
       chunk: Blob | null;
@@ -392,9 +395,20 @@ declare namespace Api {
   }
 
   namespace Chat {
+    interface Attachment {
+      id: string;
+      fileName: string;
+      size: number;
+      purpose: string;
+      expiresAt: string;
+    }
     type GenerationStatus = 'STREAMING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
     interface ReferenceEvidence {
+      evidenceType?: 'TEXT' | 'TABLE' | 'VISUAL_DESCRIPTION' | null;
+      visualUrl?: string | null;
+      url?: string | null;
+      fetchedAt?: string | null;
       fileMd5: string;
       fileName: string;
       pageNumber?: number | null;
@@ -404,6 +418,7 @@ declare namespace Api {
        * 排序兜底；TEXT_ONLY：双路召回都失败时的纯文本降级
        */
       retrievalMode?:
+        | 'WEB'
         | 'HYBRID'
         | 'HYBRID_RRF'
         | 'BM25_ONLY'

@@ -50,6 +50,10 @@ import java.util.stream.Collectors;
  */
 @Service
 public class DocumentService {
+    @Autowired
+    private com.yizhaoqi.smartpai.service.parse.ParseArtifactStore parseArtifacts;
+    @Autowired(required=false)
+    private com.yizhaoqi.smartpai.service.parse.DocumentComputationCache computationCache;
 
     public record PdfSinglePagePreview(byte[] content, boolean cacheHit) {}
     private record InMemoryPdfPreviewCache(byte[] content, long expiresAtMillis) {}
@@ -104,6 +108,9 @@ public class DocumentService {
     @Autowired(required = false)
     private ApplicationEventPublisher eventPublisher;
 
+    @Autowired(required = false)
+    private DocumentVersionService documentVersions;
+
     /**
      * 删除某个用户上传的文档及其相关数据。同一文件可以被多个用户各自上传，这里只删当前用户这一份：
      * 1. Elasticsearch 中该用户的分块
@@ -115,12 +122,27 @@ public class DocumentService {
      */
     @Transactional
     public void deleteDocument(String fileMd5, String userId) {
+        var current=fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5,userId).orElseThrow();
+        if(current.getSupersededBy()!=null)throw new IllegalStateException("历史版本随当前版本一起删除");
+        List<String> chain=new java.util.ArrayList<>();java.util.Set<String> seen=new java.util.HashSet<>();
+        while(current!=null && seen.add(current.getFileMd5())) {
+            chain.add(current.getFileMd5());String previous=current.getReplacesMd5();String next=current.getFileMd5();
+            current=previous==null?null:fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(previous,userId)
+                    .filter(old->next.equals(old.getSupersededBy())).orElse(null);
+        }
+        for(String md5:chain) deleteSingleVersion(md5,userId);
+    }
+    private void deleteSingleVersion(String fileMd5,String userId) {
         logger.info("开始删除文档: fileMd5={}, userId={}", fileMd5, userId);
         
         try {
             // 获取文件信息以获取文件名
             FileUpload fileUpload = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
                     .orElseThrow(() -> new RuntimeException("文件不存在"));
+
+            // 先取得解析清理锁，忙碌或存储失败时保留现有索引，允许稍后重试。
+            if (computationCache != null) computationCache.release(userId, fileMd5);
+            if (parseArtifacts != null) parseArtifacts.delete(userId, fileMd5);
             
             // 1. 删除Elasticsearch中的数据
             try {
@@ -169,6 +191,16 @@ public class DocumentService {
         }
     }
 
+    public void retireSupersededIndex(String md5,String owner) {
+        var file=fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(md5,owner).orElse(null);
+        if(file==null||file.getReplacesMd5()==null)return;
+        var previous=fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(file.getReplacesMd5(),owner).orElse(null);
+        if(previous!=null && md5.equals(previous.getSupersededBy())) {
+            try {elasticsearchService.deleteByFileMd5AndUserId(previous.getFileMd5(),owner);}
+            catch(Exception e) {logger.warn("旧版本索引清理待重试，检索已按版本排除: {}",previous.getFileMd5());}
+        }
+    }
+
     private void removeMergedObject(FileUpload fileUpload) {
         String fileMd5 = fileUpload.getFileMd5();
         try {
@@ -213,7 +245,8 @@ public class DocumentService {
 
         markVectorizationProcessing(fileUpload, true);
 
-        try (InputStream fileStream = uploadService.getMergedFileStream(fileMd5)) {
+        try (var work=com.yizhaoqi.smartpai.service.parse.DocumentWorkContext.open(ownerUserId,requesterId,fileMd5);
+             InputStream fileStream = uploadService.getMergedFileStream(fileMd5)) {
             try {
                 // 只清理线上别名，保留旧版本索引中的数据用于回滚
                 elasticsearchService.deleteByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, fileMd5, ownerUserId);
@@ -240,7 +273,9 @@ public class DocumentService {
                     fileUpload.isPublic(),
                     requesterId
             );
+            fileUpload.setReusedEmbeddingChunks(result.reusedChunks());
             markVectorizationCompleted(fileUpload, result);
+            if (documentVersions != null) documentVersions.activate(ownerUserId, fileMd5);
             publishVectorized(fileMd5, fileUpload.getUserId());
 
             logger.info(

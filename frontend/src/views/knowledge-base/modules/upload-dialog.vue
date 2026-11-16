@@ -6,6 +6,7 @@ defineOptions({
 });
 
 const loading = ref(false);
+const props = defineProps<{ replacement?: Api.KnowledgeBase.UploadTask | null }>();
 const visible = defineModel<boolean>('visible', { default: false });
 const orgOptions = ref<Api.OrgTag.Details[]>([]);
 const orgLoading = ref(false);
@@ -59,7 +60,7 @@ async function handleSubmit() {
   if (fileSizeLimitError.value) return;
 
   loading.value = true;
-  await store.enqueueUpload(model.value);
+  await store.enqueueUpload({ ...model.value, replacesMd5: props.replacement?.fileMd5 });
   loading.value = false;
   close();
 }
@@ -78,7 +79,8 @@ async function loadUploadOrganizations() {
   if (error || !data) return;
 
   orgOptions.value = data.orgTagDetails || [];
-  const preferredOrg = orgOptions.value.find(org => org.tagId === data.primaryOrg) || orgOptions.value[0];
+  const preferredOrg =
+    orgOptions.value.find(org => org.tagId === (props.replacement?.orgTag || data.primaryOrg)) || orgOptions.value[0];
   if (preferredOrg) {
     model.value.orgTag = preferredOrg.tagId;
     onUpdate(preferredOrg);
@@ -88,6 +90,7 @@ async function loadUploadOrganizations() {
 watch(visible, () => {
   if (visible.value) {
     model.value = createDefaultModel();
+    if (props.replacement) model.value.isPublic = Boolean(props.replacement.public || props.replacement.isPublic);
     loadUploadOrganizations();
     restoreValidation();
   } else {
@@ -113,12 +116,15 @@ function onUpdate(option: unknown) {
   <NModal
     v-model:show="visible"
     preset="dialog"
-    title="文件上传"
+    :title="replacement ? `更新版本：${replacement.fileName}` : '文件上传'"
     :show-icon="false"
     :mask-closable="false"
     class="w-500px!"
     @positive-click="handleSubmit"
   >
+    <p v-if="replacement" class="mt-3 text-sm text-gray-500">
+      未变化的识别内容和向量会复用；新版本处理成功后才替换旧版本。访问权限沿用原文档。
+    </p>
     <NForm ref="formRef" :model="model" :rules="rules" label-placement="left" :label-width="100" mt-10>
       <NFormItem label="所属空间" path="orgTag">
         <div class="w-full">
@@ -129,7 +135,7 @@ function onUpdate(option: unknown) {
             value-field="tagId"
             placeholder="请选择所属空间"
             :loading="orgLoading"
-            :disabled="orgLoading || orgOptions.length <= 1"
+            :disabled="Boolean(replacement) || orgLoading || orgOptions.length <= 1"
             filterable
             @update:value="(_, option) => onUpdate(option)"
           />
@@ -142,7 +148,7 @@ function onUpdate(option: unknown) {
       </NFormItem>
 
       <NFormItem label="是否公开" path="isPublic">
-        <NRadioGroup v-model:value="model.isPublic" name="radiogroup">
+        <NRadioGroup v-model:value="model.isPublic" name="radiogroup" :disabled="Boolean(replacement)">
           <NSpace :size="16">
             <NRadio :value="true">公开</NRadio>
             <NRadio :value="false">私有</NRadio>

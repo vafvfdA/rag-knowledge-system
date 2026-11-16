@@ -67,6 +67,69 @@ async function handleFeedback(message: Api.Chat.Message, rating: 'good' | 'bad')
   window.$message?.success(rating === 'good' ? '已记录点赞反馈' : '已记录点踩反馈');
 }
 
+const webSources = computed(() =>
+  Object.entries(props.msg.referenceMappings || {}).filter(
+    ([, source]) => source.url && /^https?:\/\//i.test(source.url)
+  )
+);
+const visualSources = computed(() =>
+  Object.entries(props.msg.referenceMappings || {}).filter(([, source]) => source.visualUrl)
+);
+const visualPreview = ref('');
+const visualTitle = ref('');
+const visualLoading = ref(false);
+async function showVisual(source: Api.Chat.ReferenceEvidence) {
+  if (!source.visualUrl?.startsWith('/documents/visual-evidence?') || visualLoading.value) return;
+  visualLoading.value = true;
+  try {
+    const { data, error } = await request<Blob, 'blob'>({ url: source.visualUrl, responseType: 'blob' });
+    if (error || !data) {
+      window.$message?.error('原图暂不可用，请确认文档仍存在且有访问权限');
+      return;
+    }
+    closeVisual();
+    visualPreview.value = URL.createObjectURL(data);
+    visualTitle.value = `${source.fileName || '图像证据'}${source.pageNumber ? ` · 第 ${source.pageNumber} 页` : ''}`;
+  } finally {
+    visualLoading.value = false;
+  }
+}
+function closeVisual() {
+  if (visualPreview.value) URL.revokeObjectURL(visualPreview.value);
+  visualPreview.value = '';
+}
+onUnmounted(closeVisual);
+const collecting = ref<string[]>([]);
+async function collectSource(number: string, source: Api.Chat.ReferenceEvidence) {
+  if (collecting.value.includes(number)) return;
+  collecting.value.push(number);
+  try {
+    const name = `${(source.fileName || '网页资料').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80)}.md`;
+    const text = `# ${source.fileName}\n\n原链接：${source.url}\n抓取时间：${source.fetchedAt || '未知'}\n类型：${source.retrievalLabel || '网页资料'}\n\n${source.matchedChunkText || ''}`;
+    const file = new File([text], name, { type: 'text/markdown' });
+    const fileMd5 = await calculateMD5(file);
+    const { error } = await request({
+      url: '/upload/chunk',
+      method: 'POST',
+      data: {
+        file,
+        fileMd5,
+        chunkIndex: 0,
+        totalSize: file.size,
+        fileName: name,
+        orgTag: authStore.userInfo.primaryOrg,
+        isPublic: false
+      },
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    if (error) return;
+    const merged = await request({ url: '/upload/merge', method: 'POST', data: { fileMd5, fileName: name } });
+    if (!merged.error) window.$message?.success('已存入知识库，正在处理索引');
+  } finally {
+    collecting.value = collecting.value.filter(item => item !== number);
+  }
+}
+
 // 存储文件名和对应的事件处理
 const sourceFiles = ref<
   Array<{ fileName: string; id: string; referenceNumber: number; fileMd5?: string; pageNumber?: number }>
@@ -74,6 +137,8 @@ const sourceFiles = ref<
 const bareUrlPattern = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 const toolNameLabels: Record<string, string> = {
   search_knowledge: '检索知识库',
+  read_url: '阅读网页',
+  web_search: '联网搜索',
   generate_summary: '生成知识摘要',
   submit_feedback: '记录反馈',
   knowledge_stats: '读取知识库统计'
@@ -292,6 +357,10 @@ async function handleSourceFileClick(fileInfo: {
   const { fileName, referenceNumber, fileMd5: extractedMd5, anchorText: clickedAnchorText } = fileInfo;
   const persistedDetail =
     props.msg.referenceMappings?.[String(referenceNumber)] || props.msg.referenceMappings?.[referenceNumber];
+  if (persistedDetail?.url && /^https?:\/\//i.test(persistedDetail.url)) {
+    window.open(persistedDetail.url, '_blank', 'noopener,noreferrer');
+    return;
+  }
   const referenceSessionId = props.msg.generationId || props.msg.conversationId || props.sessionId;
   console.log(
     '点击了来源文件:',
@@ -415,6 +484,45 @@ async function handleSourceFileClick(fileInfo: {
       <VueMarkdownIt :content="content" />
     </div>
     <NText v-else-if="msg.role === 'user'" class="ml-12 mt-2 text-4">{{ content }}</NText>
+    <div v-if="msg.role === 'assistant' && webSources.length" class="ml-12 mt-2 flex flex-col gap-2">
+      <div
+        v-for="[number, source] in webSources"
+        :key="number"
+        class="border border-[var(--app-border)] rounded-lg border-solid p-3"
+      >
+        <div class="flex items-center justify-between gap-3">
+          <a :href="source.url!" target="_blank" rel="noopener noreferrer" class="text-primary">
+            [{{ number }}] {{ source.fileName }}
+          </a>
+          <NButton size="tiny" :loading="collecting.includes(number)" @click="collectSource(number, source)">
+            存入知识库
+          </NButton>
+        </div>
+        <div class="text-muted mt-1 text-11px">{{ source.retrievalLabel }} · 抓取于 {{ source.fetchedAt }}</div>
+        <div class="mt-1 text-12px">{{ source.evidenceSnippet }}</div>
+      </div>
+    </div>
+    <div v-if="msg.role === 'assistant' && visualSources.length" class="ml-12 mt-2 flex flex-wrap gap-2">
+      <NButton
+        v-for="[number, source] in visualSources"
+        :key="number"
+        size="small"
+        :loading="visualLoading"
+        @click="showVisual(source)"
+      >
+        查看原图 · 来源 {{ number }}
+      </NButton>
+      <span class="text-muted w-full text-12px">图片描述由模型生成，可对照原图核实</span>
+    </div>
+    <NModal
+      :show="Boolean(visualPreview)"
+      preset="card"
+      :title="visualTitle"
+      class="max-w-[1000px] w-[90vw]"
+      @update:show="closeVisual"
+    >
+      <img v-if="visualPreview" :src="visualPreview" :alt="visualTitle" class="max-h-[75vh] w-full object-contain" />
+    </NModal>
     <div class="ml-12 flex gap-2">
       <NButton quaternary title="复制回答" aria-label="复制回答" @click="handleCopy(msg.content)">
         <template #icon>

@@ -32,6 +32,22 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/v1/documents")
 public class DocumentController {
+    @Autowired
+    private com.yizhaoqi.smartpai.service.parse.KnowledgeVisualEvidenceService visualEvidence;
+
+    @GetMapping(value = "/visual-evidence", produces = "image/png")
+    public ResponseEntity<byte[]> visualEvidence(@RequestAttribute("userId") String userId,
+            @RequestParam String owner, @RequestParam String fileMd5, @RequestParam int chunkId) throws java.io.IOException {
+        try {
+            return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                    .body(visualEvidence.image(userId, owner, fileMd5, chunkId));
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            // 返回实际状态，避免 servlet /error 转发把文档 404 变成登录权限错误。
+            return ResponseEntity.status(e.getStatusCode()).header("Cache-Control", "private, no-store").build();
+        } catch (IOException e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).header("Cache-Control", "private, no-store").build();
+        }
+    }
 
     @Autowired
     private DocumentService documentService;
@@ -318,7 +334,7 @@ public class DocumentController {
     }
 
     private List<Map<String, Object>> convertFilesToResponse(List<FileUpload> files) {
-        return files.stream().map(file -> {
+        return files.stream().filter(file->file.getSupersededBy()==null).map(file -> {
             Map<String, Object> dto = new HashMap<>();
             dto.put("id", file.getId());
             dto.put("fileMd5", file.getFileMd5());
@@ -335,6 +351,8 @@ public class DocumentController {
             dto.put("estimatedChunkCount", file.getEstimatedChunkCount());
             dto.put("actualEmbeddingTokens", file.getActualEmbeddingTokens());
             dto.put("actualChunkCount", file.getActualChunkCount());
+            dto.put("reusedEmbeddingChunks", file.getReusedEmbeddingChunks());
+            dto.put("replacesMd5", file.getReplacesMd5());
             dto.put("vectorizationStatus", file.getVectorizationStatus());
             dto.put("vectorizationErrorMessage", file.getVectorizationErrorMessage());
             dto.put("orgTagName", getOrgTagName(file.getOrgTag()));

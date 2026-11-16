@@ -61,6 +61,19 @@ class ChatHandlerReferenceNumberingTest {
         assertEquals(4, handler.getReferenceDetail("generation", 2).chunkId());
     }
 
+    @Test
+    void mixedWebAndKnowledgeReferencesPersistDistinctNumbersAndUrls() {
+        ChatGenerationStateService state = mock(ChatGenerationStateService.class);
+        ChatHandler handler = new ChatHandler(null, null, null, null, null, state, null, null, null, null, null, null);
+        handler.appendReferencesFromSearchTool("mixed", "question", result(new SearchResult("md5", 1, "internal", .8, "manual.pdf")));
+        String text = handler.appendWebReferences("mixed", new AgentToolRegistry.ToolExecutionResult("read_url", true, "",
+                Map.of("webSources", List.of(new DeepSeekWebService.WebSource("https://example.com", "官网", "外部正文", "", "2026-11-14T00:00:00Z", false, false)))));
+        assertTrue(text.contains("[来源 2]"));
+        assertEquals("md5", handler.getReferenceDetail("mixed", 1).fileMd5());
+        assertEquals("https://example.com", handler.getReferenceDetail("mixed", 2).url());
+        assertEquals("https://example.com", handler.getReferenceDetail("mixed", 2).withCitation("SUPPORTED", "supported").url());
+    }
+
     private static AgentToolRegistry.ToolExecutionResult result(SearchResult result) {
         return new AgentToolRegistry.ToolExecutionResult("search_knowledge", true,
                 AgentToolRegistry.formatSearchResults(List.of(result)), Map.of("results", List.of(result)));

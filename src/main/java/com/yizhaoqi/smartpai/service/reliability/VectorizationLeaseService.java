@@ -22,6 +22,8 @@ import java.util.Optional;
  */
 @Service
 public class VectorizationLeaseService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yizhaoqi.smartpai.service.DocumentVersionService versions;
 
     private static final Logger logger = LoggerFactory.getLogger(VectorizationLeaseService.class);
 
@@ -83,6 +85,7 @@ public class VectorizationLeaseService {
     /**
      * @return true 表示完成状态已写入；false 表示认领已失效，结果由新的认领者负责
      */
+    @org.springframework.transaction.annotation.Transactional
     public boolean complete(VectorizationLease lease, VectorizationService.VectorizationUsageResult result) {
         int updated = fileUploadRepository.completeVectorizationIfOwner(
                 lease.fileUploadId(),
@@ -95,6 +98,7 @@ public class VectorizationLeaseService {
             logger.warn("向量化已完成但认领已失效，不写完成状态: fileMd5={}, fileUploadId={}", lease.fileMd5(), lease.fileUploadId());
             return false;
         }
+        if(versions!=null) versions.activate(lease.userId(),lease.fileMd5());
         statusNotifier.notifyChanged(lease.fileUploadId());
         return true;
     }

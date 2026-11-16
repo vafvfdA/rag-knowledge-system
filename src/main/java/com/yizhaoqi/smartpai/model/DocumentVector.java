@@ -38,6 +38,15 @@ public class DocumentVector {
     @Column(name = "anchor_text", length = 512)
     private String anchorText;
 
+    @Column(length = 32)
+    private String evidenceType;
+
+    @Column(length = 1024)
+    private String visualObjectKey;
+
+    @Column(length = 128)
+    private String parseVersion;
+
     /**
      * 上下文检索（Contextual Retrieval）为该分块生成的一两句上下文说明，只参与 embedding 和 BM25，
      * 不作为原文展示或引用。为空表示未开启、尚未生成或生成失败（按原文入索引）。

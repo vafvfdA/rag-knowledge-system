@@ -44,6 +44,8 @@ public class VectorizationService {
 
     @Autowired
     private FileUploadRepository fileUploadRepository;
+    @Autowired(required=false)
+    private com.yizhaoqi.smartpai.service.parse.DocumentComputationCache computationCache;
 
     // 每批分块数：分页读分块 → 调 embedding → 立即写 ES，整份文件的向量不在内存里攒着
     @Value("${embedding.api.batch-size:10}")
@@ -91,13 +93,15 @@ public class VectorizationService {
 
             int totalTokens = 0;
             int totalChunks = 0;
+            int reusedChunks = 0;
             Pageable page = PageRequest.of(0, Math.max(batchSize, 1));
             while (true) {
                 Slice<DocumentVector> slice = documentVectorRepository.findByFileMd5AndUserIdOrderByChunkIdAsc(fileMd5, userId, page);
                 List<DocumentVector> chunks = slice.getContent();
                 if (!chunks.isEmpty()) {
-                    totalTokens += embedAndIndexBatch(fileMd5, fileName, chunks, userId, orgTag, isPublic, requesterId, provider,
+                    var batch = embedAndIndexBatch(fileMd5, fileName, chunks, userId, orgTag, isPublic, requesterId, provider,
                             modelVersion, contextual);
+                    totalTokens += batch.tokens(); reusedChunks += batch.reused();
                     totalChunks += chunks.size();
                     onBatchIndexed.run();
                 }
@@ -112,7 +116,8 @@ public class VectorizationService {
             } else {
                 logger.info("向量化完成，fileMd5: {}, chunks: {}, tokens: {}", fileMd5, totalChunks, totalTokens);
             }
-            return new VectorizationUsageResult(totalTokens, totalChunks, modelVersion);
+            if(fileUploadRepository!=null) fileUploadRepository.updateReusedChunks(fileMd5,userId,reusedChunks);
+            return new VectorizationUsageResult(totalTokens, totalChunks, modelVersion,reusedChunks);
         } catch (VectorizationLeaseLostException e) {
             throw e;
         } catch (Exception e) {
@@ -156,7 +161,7 @@ public class VectorizationService {
                 .orElse(null);
     }
 
-    private int embedAndIndexBatch(String fileMd5,
+    private com.yizhaoqi.smartpai.service.parse.DocumentComputationCache.Embeddings embedAndIndexBatch(String fileMd5,
                                    String fileName,
                                    List<DocumentVector> chunks,
                                    String userId,
@@ -170,8 +175,9 @@ public class VectorizationService {
         List<String> texts = chunks.stream()
                 .map(chunk -> ContextualChunkText.compose(contextual ? chunk.getChunkContext() : null, chunk.getTextContent()))
                 .toList();
-        EmbeddingClient.EmbeddingUsageResult embeddingResult = embeddingClient.embedWithProvider(
-                texts, requesterId, EmbeddingClient.UsageType.UPLOAD, provider);
+        var embeddingResult = computationCache==null ? uncached(texts,requesterId,provider)
+                : computationCache.embeddings(userId,requesterId,fileMd5,provider.apiBaseUrl()+"/"+modelVersion,texts,
+                        missing->embeddingClient.embedWithProvider(missing,requesterId,EmbeddingClient.UsageType.UPLOAD,provider));
         List<float[]> vectors = embeddingResult.vectors();
         if (vectors.size() != chunks.size()) {
             throw new IllegalStateException(String.format("embedding 返回数量不一致: expected=%d, actual=%d",
@@ -198,9 +204,15 @@ public class VectorizationService {
         }
         esDocuments.forEach(doc -> doc.setFileName(fileName));
         elasticsearchService.bulkIndex(esDocuments);
-        return embeddingResult.totalTokens();
+        return embeddingResult;
+    }
+    private com.yizhaoqi.smartpai.service.parse.DocumentComputationCache.Embeddings uncached(List<String> texts,String requesterId,
+            ModelProviderConfigService.ActiveProviderView provider) {
+        var r=embeddingClient.embedWithProvider(texts,requesterId,EmbeddingClient.UsageType.UPLOAD,provider);
+        return new com.yizhaoqi.smartpai.service.parse.DocumentComputationCache.Embeddings(r.vectors(),r.totalTokens(),0);
     }
 
-    public record VectorizationUsageResult(int actualEmbeddingTokens, int actualChunkCount, String modelVersion) {
+    public record VectorizationUsageResult(int actualEmbeddingTokens, int actualChunkCount, String modelVersion,int reusedChunks) {
+        public VectorizationUsageResult(int tokens,int chunks,String model) {this(tokens,chunks,model,0);}
     }
 }

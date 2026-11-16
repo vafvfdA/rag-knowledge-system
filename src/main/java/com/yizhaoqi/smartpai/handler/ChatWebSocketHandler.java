@@ -97,7 +97,18 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     
                     if ("chat".equals(messageType) && jsonMessage.get("message") instanceof String content
                             && jsonMessage.get("conversationId") instanceof String conversationId) {
-                        chatHandler.processMessage(userId, content, session, conversationId);
+                        java.util.List<String> attachmentIds = new java.util.ArrayList<>();
+                        if (jsonMessage.containsKey("attachmentIds") && !(jsonMessage.get("attachmentIds") instanceof java.util.List<?>)) {
+                            throw new IllegalArgumentException("附件列表格式错误");
+                        }
+                        if (jsonMessage.get("attachmentIds") instanceof java.util.List<?> ids) {
+                            for (Object id : ids) {
+                                if (!(id instanceof String)) throw new IllegalArgumentException("附件 ID 格式错误");
+                                attachmentIds.add((String) id);
+                            }
+                        }
+                        chatHandler.processMessage(userId, content, session, conversationId,
+                                new ChatHandler.ChatOptions(Boolean.TRUE.equals(jsonMessage.get("webEnabled")), attachmentIds));
                         return;
                     }
 
@@ -116,7 +127,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     
                     // 其他JSON消息当作普通消息处理
                     logger.debug("收到JSON格式的聊天消息，当作普通消息处理");
-                } catch (Exception jsonParseError) {
+                } catch (com.fasterxml.jackson.core.JsonProcessingException jsonParseError) {
                     // JSON解析失败，当作普通文本消息处理
                     logger.debug("JSON解析失败，当作普通消息处理: {}", jsonParseError.getMessage());
                 }

@@ -26,8 +26,8 @@ class ParseServiceUnitTest {
         ReflectionTestUtils.setField(parseService, "overlapSize", 0);
         ReflectionTestUtils.setField(parseService, "minChunkSize", 1);
         ReflectionTestUtils.setField(parseService, "bufferSize", 8192);
-        ReflectionTestUtils.setField(parseService, "aliyunOcrEnabled", false);
-        ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", "");
+        ReflectionTestUtils.setField(parseService, "deepSeekOcrEnabled", false);
+
         ReflectionTestUtils.setField(parseService, "serverPort", 8081);
         ReflectionTestUtils.setField(parseService, "serverContextPath", "");
     }
@@ -225,12 +225,14 @@ class ParseServiceUnitTest {
     }
 
     @Test
-    void testBuildLiteParseCommand_AutoUsesInternalAliyunAdapterWhenEnabled() throws Exception {
+    void testBuildLiteParseCommand_AutoUsesInternalDeepSeekAdapterWhenEnabled() throws Exception {
         ReflectionTestUtils.setField(parseService, "liteParseCommand", "lit");
         ReflectionTestUtils.setField(parseService, "liteParseOcrEnabled", true);
         ReflectionTestUtils.setField(parseService, "liteParseOcrLanguage", "chi_sim");
-        ReflectionTestUtils.setField(parseService, "aliyunOcrEnabled", true);
-        ReflectionTestUtils.setField(parseService, "aliyunOcrCallbackToken", "token 1");
+        ReflectionTestUtils.setField(parseService, "deepSeekOcrEnabled", true);
+        DeepSeekOcrService ocr = org.mockito.Mockito.mock(DeepSeekOcrService.class);
+        org.mockito.Mockito.when(ocr.callbackToken()).thenReturn("token 1");
+        ReflectionTestUtils.setField(parseService, "deepSeekOcrService", ocr);
         ReflectionTestUtils.setField(parseService, "serverPort", 8081);
         ReflectionTestUtils.setField(parseService, "serverContextPath", "");
         ReflectionTestUtils.setField(parseService, "liteParseMaxPages", 200);

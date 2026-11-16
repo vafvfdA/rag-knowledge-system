@@ -29,6 +29,11 @@ import java.util.function.Function;
 @Service
 public class LlmProviderRouter {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.client.DeepSeekAppsClient appsClient;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.config.DeepSeekAppsProperties appsProperties;
+
     private static final Logger logger = LoggerFactory.getLogger(LlmProviderRouter.class);
     private static final int REACT_HISTORY_MAX_MESSAGES = 6;
     private static final int REACT_HISTORY_MAX_CONTENT_CHARS = 800;
@@ -253,8 +258,21 @@ public class LlmProviderRouter {
                                         Consumer<String> onChunk,
                                         Consumer<Throwable> onError,
                                         Consumer<ReActTurn> onComplete) {
-        List<ModelProviderConfigService.ActiveProviderView> chain = providerChain();
+        return streamAppReActTurn(requesterId, messages, tools, maxCompletionTokens, onChunk, onError, onComplete, false);
+    }
+
+    public StreamHandle streamAppReActTurn(String requesterId,
+                                        List<Map<String, Object>> messages,
+                                        List<AgentToolRegistry.AgentTool> tools,
+                                        int maxCompletionTokens,
+                                        Consumer<String> onChunk,
+                                        Consumer<Throwable> onError,
+                                        Consumer<ReActTurn> onComplete,
+                                        boolean useApps) {
+        List<ModelProviderConfigService.ActiveProviderView> chain = useApps ? List.of(appsClient.provider()) : providerChain();
         Map<String, Object> request = buildReActRequest(chain.get(0).model(), messages, tools, maxCompletionTokens, true);
+        boolean safety = useApps && appsProperties.isSafetyEnabled();
+        if (safety) request.put("safety_check", Map.of("level", "high"));
         int estimatedPromptTokens = estimateObjectMessagesTokens(messages)
                 + (tools == null || tools.isEmpty() ? 0 : estimateToolsTokens(tools));
         UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
@@ -267,7 +285,7 @@ public class LlmProviderRouter {
                     new AtomicBoolean(false), usedProvider,
                     provider -> streamChatCompletions(provider, request))
                     .subscribe(
-                            chunk -> processReActStreamChunk(chunk, accumulator, onChunk),
+                            chunk -> processReActStreamChunk(chunk, accumulator, safety ? ignored -> { } : onChunk),
                             error -> {
                                 logProviderError("ReAct 流式回合调用失败", error);
                                 settleReActStreamUsage(accumulator);
@@ -276,12 +294,18 @@ public class LlmProviderRouter {
                             () -> {
                                 settleReActStreamUsage(accumulator);
                                 ReActTurn turn = accumulator.toTurn();
+                                if (safety && !java.util.Set.of("stop", "length", "tool_calls", "content_filter").contains(turn.finishReason())) {
+                                    onError.accept(new IllegalStateException("安全审核结果不完整，请重试"));
+                                    return;
+                                }
                                 logger.info("ReAct 流式回合完成: provider={}, model={}, finishReason={}, toolCalls={}, contentChars={}",
                                         usedProvider.get().provider(),
                                         usedProvider.get().model(),
                                         turn.finishReason(),
                                         turn.toolCalls().size(),
                                         turn.content().length());
+                                // 审核通过前不向浏览器/Redis 写入回答，避免拒答或断线留下未审核内容。
+                                if (safety && !"content_filter".equals(turn.finishReason()) && !turn.content().isEmpty()) onChunk.accept(turn.content());
                                 onComplete.accept(turn);
                             }
                     );
@@ -348,7 +372,14 @@ public class LlmProviderRouter {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(withModel(request, provider))
                 .retrieve()
-                .bodyToFlux(String.class);
+                .bodyToFlux(String.class)
+                .onErrorResume(WebClientResponseException.class, error -> {
+                    if (request.containsKey("safety_check") && error.getStatusCode().value() == 400
+                            && error.getResponseBodyAsString().contains("Content Exists Risk")) {
+                        return Flux.just("{\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}");
+                    }
+                    return Flux.error(error);
+                });
     }
 
     /**
@@ -511,7 +542,13 @@ public class LlmProviderRouter {
         for (Map<String, Object> message : messages) {
             tokens += 8;
             tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("role", "")));
-            tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("content", "")));
+            Object content = message.getOrDefault("content", "");
+            if (content instanceof List<?> blocks) {
+                for (Object block : blocks) {
+                    if (block instanceof Map<?, ?> map && "image_url".equals(map.get("type"))) tokens += 1024;
+                    else tokens += usageQuotaService.estimateTextTokens(String.valueOf(block));
+                }
+            } else tokens += usageQuotaService.estimateTextTokens(String.valueOf(content));
             Object reasoningContent = message.get("reasoning_content");
             if (reasoningContent != null) {
                 tokens += usageQuotaService.estimateTextTokens(String.valueOf(reasoningContent));

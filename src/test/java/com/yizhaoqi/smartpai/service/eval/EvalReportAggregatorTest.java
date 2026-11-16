@@ -44,7 +44,7 @@ class EvalReportAggregatorTest {
 
     @Test
     void docRecallCountsFileLevelHitsSeparatelyFromEvidenceHits() {
-        // 期望文件召回了，但召回的分块不含证据短语：分块级未命中，文件级命中
+        // 期望文件召回了，但召回的分块不含关键词：分块级未命中，文件级命中
         EvalCaseResult wrongChunk = new EvalCaseResult("id", "q", "ref", List.of(), List.of("a.pdf"), List.of("Naive UI"),
                 "HYBRID", List.of(), false, true, null, 0.0, 1.0, "answer", 2, false, null, null,
                 EvalDiagnosis.RETRIEVAL_MISS, false, null, null, 1L);

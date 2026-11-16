@@ -51,7 +51,7 @@ function canManageFile(row: Api.KnowledgeBase.UploadTask) {
 function renderIcon(fileName: string) {
   const ext = getFileExt(fileName);
   if (ext) {
-    if (uploadAccept.split(',').includes(`.${ext}`)) return <SvgIcon localIcon={ext} class="mx-4 text-12" />;
+    if (['pdf', 'doc', 'docx', 'txt'].includes(ext)) return <SvgIcon localIcon={ext} class="mx-4 text-12" />;
     return <SvgIcon localIcon="dflt" class="mx-4 text-12" />;
   }
   return null;
@@ -167,10 +167,13 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
     {
       key: 'operate',
       title: '操作',
-      width: 180,
+      width: 260,
       render: row => (
         <div class="flex gap-4">
           {canManageFile(row) ? renderResumeUploadButton(row) : null}
+          {String(row.userId) === String(authStore.userInfo.id) && row.vectorizationStatus === 'COMPLETED' ? (
+            <NButton type="primary" quaternary size="small" onClick={() => handleVersionUpdate(row)}>更新版本</NButton>
+          ) : null}
           <NButton type="primary" quaternary size="small" onClick={() => handleFilePreview(row.fileName, row.fileMd5)}>
             预览
           </NButton>
@@ -228,6 +231,8 @@ function syncTaskFromServer(target: Api.KnowledgeBase.UploadTask, source: Api.Kn
     estimatedChunkCount: source.estimatedChunkCount,
     actualEmbeddingTokens: source.actualEmbeddingTokens,
     actualChunkCount: source.actualChunkCount,
+    reusedEmbeddingChunks: source.reusedEmbeddingChunks,
+    replacesMd5: source.replacesMd5,
     vectorizationStatus: source.vectorizationStatus,
     vectorizationErrorMessage: source.vectorizationErrorMessage
   });
@@ -275,7 +280,13 @@ async function handleDelete(fileMd5: string) {
 
 // #region 文件上传
 const uploadVisible = ref(false);
+const replacement = ref<Api.KnowledgeBase.UploadTask | null>(null);
+function handleVersionUpdate(row: Api.KnowledgeBase.UploadTask) {
+  replacement.value = row;
+  uploadVisible.value = true;
+}
 function handleUpload() {
+  replacement.value = null;
   uploadVisible.value = true;
 }
 // #endregion
@@ -366,6 +377,7 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
       <div class="text-xs text-emerald-700 leading-5">
         <div>{actualTokenLabel} Tokens</div>
         <div class="text-muted">{actualChunkLabel} 个切片</div>
+        {row.reusedEmbeddingChunks ? <div class="text-muted">复用 {row.reusedEmbeddingChunks} 个向量</div> : null}
       </div>
     );
   }
@@ -461,6 +473,10 @@ function applyDocumentStatus(event: DocumentStatusEvent) {
       actualChunkCount: event.actualChunkCount ?? undefined
     });
   });
+  if (event.vectorizationStatus === 'COMPLETED') {
+    // 完成消息不含复用数量；重新拉取当前版本列表，移除已替换的旧版本。
+    getList();
+  }
 }
 
 watch(wsData, val => {
@@ -612,7 +628,7 @@ async function onBeforeUpload(
         class="sm:h-full"
       />
     </NCard>
-    <UploadDialog v-model:visible="uploadVisible" />
+    <UploadDialog v-model:visible="uploadVisible" :replacement="replacement" />
     <SearchDialog v-model:visible="searchVisible" />
 
     <!-- 文件预览弹窗 -->

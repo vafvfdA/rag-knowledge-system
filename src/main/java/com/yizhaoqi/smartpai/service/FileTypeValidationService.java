@@ -29,6 +29,7 @@ public class FileTypeValidationService {
             "txt",          // 纯文本文件
             "rtf",          // 富文本格式
             "md",           // Markdown文档
+            "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff",
             
             // OpenDocument格式
             "odt",          // OpenDocument文本文档
@@ -55,7 +56,7 @@ public class FileTypeValidationService {
      */
     private static final Set<String> UNSUPPORTED_EXTENSIONS = new HashSet<>(Arrays.asList(
             // 图片文件
-            "jpg", "jpeg", "png", "gif", "bmp", "svg", "webp", "tiff", "ico", "psd",
+            "svg", "ico", "psd",
             
             // 音频文件
             "mp3", "wav", "flac", "aac", "ogg", "wma", "m4a",
@@ -114,7 +115,7 @@ public class FileTypeValidationService {
 
         // 检查是否为明确不支持的类型
         if (UNSUPPORTED_EXTENSIONS.contains(extension)) {
-            String message = String.format("不支持的文件类型：%s。系统仅支持文档类型文件的解析和向量化", fileType);
+            String message = String.format("不支持的文件类型：%s。请上传支持的文档或图片", fileType);
             logger.warn("文件类型验证失败: fileName={}, extension={}, fileType={}, reason=unsupported_type", 
                       fileName, extension, fileType);
             return new FileTypeValidationResult(false, message, fileType, extension);
@@ -291,4 +292,4 @@ public class FileTypeValidationService {
                                valid, message, fileType, extension);
         }
     }
-} 
+}

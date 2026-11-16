@@ -30,6 +30,8 @@ import java.util.Set;
 @RestController
 @RequestMapping("/api/v1/upload")
 public class UploadController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.service.DocumentVersionService versions;
 
     private static final long DEFAULT_CHUNK_SIZE_BYTES = 5L * 1024 * 1024L;
 
@@ -299,6 +301,9 @@ public class UploadController {
                 return buildAlreadyMergedResponse(request.fileMd5());
             }
 
+            versions.prepare(userId,request.fileMd5(),request.replacesMd5());
+            fileUpload=fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(request.fileMd5(),userId).orElseThrow();
+
             if (fileUpload.getStatus() == FileUpload.STATUS_MERGING) {
                 throw new CustomException("文件正在合并中，请稍后重试", HttpStatus.CONFLICT);
             }
@@ -359,7 +364,7 @@ public class UploadController {
 
             ParseService.EmbeddingEstimate embeddingEstimate = null;
             try (io.minio.GetObjectResponse mergedFileStream = uploadService.getMergedFileStream(request.fileMd5())) {
-                embeddingEstimate = parseService.estimateEmbeddingUsage(mergedFileStream);
+                embeddingEstimate = parseService.estimateEmbeddingUsage(request.fileMd5(), userId, mergedFileStream);
                 fileUpload.setEstimatedEmbeddingTokens(embeddingEstimate.estimatedTokens());
                 fileUpload.setEstimatedChunkCount(embeddingEstimate.estimatedChunkCount());
                 fileUploadRepository.save(fileUpload);
@@ -480,7 +485,9 @@ public class UploadController {
     /**
      * 合并请求的辅助类，包含文件的MD5值和文件名
      */
-    public record MergeRequest(String fileMd5, String fileName) {}
+    public record MergeRequest(String fileMd5, String fileName, String replacesMd5) {
+        public MergeRequest(String fileMd5,String fileName) {this(fileMd5,fileName,null);}
+    }
 
     /**
      * 获取支持的文件类型列表接口

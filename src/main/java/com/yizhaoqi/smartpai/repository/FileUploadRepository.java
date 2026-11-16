@@ -16,6 +16,12 @@ import java.util.Set;
 
 @Repository
 public interface FileUploadRepository extends JpaRepository<FileUpload, Long> {
+    @Transactional @Modifying
+    @Query("update FileUpload f set f.reusedEmbeddingChunks=?3 where f.fileMd5=?1 and f.userId=?2")
+    void updateReusedChunks(String md5,String owner,int reused);
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select f from FileUpload f where f.fileMd5=?1 and f.userId=?2")
+    Optional<FileUpload> lockVersion(String md5,String owner);
     Optional<FileUpload> findFirstByFileMd5OrderByCreatedAtDesc(String fileMd5);
 
     List<FileUpload> findAllByFileMd5(String fileMd5);

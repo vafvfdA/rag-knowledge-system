@@ -4,6 +4,8 @@ import lombok.Data;
 
 @Data
 public class SearchResult {
+    private String evidenceType;
+    private String visualUrl;
     private String fileMd5;    // 文件指纹
     private Integer chunkId;   // 文本分块序号
     private String textContent; // 文本内容
@@ -65,6 +67,8 @@ public class SearchResult {
         SearchResult copy = new SearchResult(fileMd5, chunkId, textContent, score, userId, orgTag,
                 Boolean.TRUE.equals(isPublic), fileName, pageNumber, anchorText, retrievalMode, matchedChunkText);
         copy.setRawScore(rawScore);
+        copy.setEvidenceType(evidenceType);
+        copy.setVisualUrl(visualUrl);
         copy.setParentContext(parentContext);
         copy.setParentKey(parentKey);
         return copy;

@@ -6,7 +6,7 @@
 - 显式设置唯一 `RELEASE_ID`；同一次发布的所有步骤使用相同 ID。
 - 服务器连接：从环境变量或仓库根目录 `.env`（已被 git 忽略）读取 `DEPLOY_SERVER_HOST`、`DEPLOY_SERVER_USER`（默认 `root`）、`DEPLOY_SERVER_KEY`，与 `deploy-front.sh` 共用。服务器地址和私钥路径禁止写进仓库。
 - `DRY_RUN=0 ... preflight`：只读检查线上 PID、现有登录/API、首页资源、空间、工具。
-- `DRY_RUN=0 ... prepare`：冻结并上传构建产物、校验 SHA256、备份 MySQL/JAR/dist、提前解压新前端。当前服务保持运行。
+- `DRY_RUN=0 ... prepare`：冻结并上传构建产物、校验 SHA256、自动准备 LibreOffice、备份 MySQL/JAR/dist、提前解压新前端。当前服务保持运行。
 - `DRY_RUN=0 ... publish`：发布已 prepare 的版本。短停旧 Java 进程、替换产物、用原 JVM 命令和线上 `.env` 启动；验证本机/公网登录和只读 API、前端入口资源。
 - `DRY_RUN=0 ... all`：为新的发布 ID 连续执行 prepare 和 publish。
 - `DRY_RUN=0 ... status` / `verify`：查看状态 / 重验当前发布。
@@ -34,3 +34,9 @@ DRY_RUN=0 bash scripts/deploy-release.sh publish
 切换和验收由独立远程进程负责，本地终端关闭后仍继续执行；出现切换/验收异常时自动回滚。断电、系统 OOM 或 worker 被强杀等无法被捕获的故障，需用同一 RELEASE_ID 检查状态并手动回滚。数据库升级应只含兼容旧代码的增量修改；本次为新增表/字段，仍需保留数据库备份。
 
 验证脚本：`python3 -m unittest discover -s scripts/tests -v`。
+
+## Office 解析依赖
+
+准备阶段检查 `FILE_PARSING_ARTIFACTS_OFFICE_COMMAND`（默认 `soffice`）。缺失时自动通过系统 `apt-get`、`dnf` 或 `yum` 安装 Writer、Calc、Impress 及 Noto CJK 字体；使用系统软件源，不下载未知安装脚本。安装需要 root 或免交互 sudo，失败会停止发布准备，保留旧服务运行。
+
+安装后（或机器已有 LibreOffice）使用独立临时 profile 将小文本文件转为 PDF 并检查文件头，最长 120 秒。安装日志保存在本次发布的 `office-install.log`，验证结果写入 `before.json`。显式配置的可执行路径不存在时直接失败，避免误装到另一位置。只读 preflight 和所有 dry-run 不安装软件；回滚不卸载系统依赖。

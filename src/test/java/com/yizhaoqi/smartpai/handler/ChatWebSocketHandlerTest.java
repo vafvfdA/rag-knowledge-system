@@ -26,7 +26,7 @@ class ChatWebSocketHandlerTest {
     @Test
     void structuredChatCarriesItsOwnConversationInsteadOfSharedCurrentConversation() {
         handler.handleTextMessage(socket, new TextMessage("{\"type\":\"chat\",\"message\":\"hello\",\"conversationId\":\"page-a\"}"));
-        verify(chat).processMessage("1", "hello", socket, "page-a");
+        verify(chat).processMessage("1", "hello", socket, "page-a", new ChatHandler.ChatOptions(false, java.util.List.of()));
         verifyNoMoreInteractions(chat);
     }
 

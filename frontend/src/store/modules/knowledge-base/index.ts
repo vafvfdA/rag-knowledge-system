@@ -86,7 +86,7 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
       const { error, data } = await request<Api.KnowledgeBase.MergeResult>({
         url: '/upload/merge',
         method: 'POST',
-        data: { fileMd5: task.fileMd5, fileName: task.fileName }
+        data: { fileMd5: task.fileMd5, fileName: task.fileName, replacesMd5: task.replacesMd5 }
       });
       if (error) return false;
 
@@ -145,6 +145,7 @@ export const useKnowledgeBaseStore = defineStore(SetupStoreId.KnowledgeBase, () 
 
     // 创建新的上传任务对象
     const newTask: Api.KnowledgeBase.UploadTask = {
+      replacesMd5: form.replacesMd5,
       file,
       chunk: null,
       chunkIndex: 0,

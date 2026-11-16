@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import ChatCapabilities from './chat-capabilities.vue';
+const webEnabled = ref(false);
+const attachmentIds = ref<string[]>([]);
+const uploadingAttachment = ref(false);
 const chatStore = useChatStore();
 const { connectionStatus, input, isRateLimited, list, rateLimitRemainingSeconds, wsData } = storeToRefs(chatStore);
 
@@ -41,7 +45,7 @@ const isSending = computed(() => {
 });
 
 const sendDisabled = computed(() => {
-  if (preparingSession.value) return true;
+  if (preparingSession.value || uploadingAttachment.value) return true;
   if (isSending.value) {
     return false;
   }
@@ -316,6 +320,12 @@ watch(wsData, val => {
     return;
   }
 
+  if (payload.type === 'replace') {
+    assistant.content = payload.content || '';
+    assistant.referenceMappings = {};
+    return;
+  }
+
   if (payload.type === 'completion') {
     handleCompletionPayload(assistant, payload);
     return;
@@ -389,7 +399,13 @@ const handleSend = async () => {
     toolEvents: []
   });
   chatStore.wsSend(
-    JSON.stringify({ type: 'chat', message: input.value.message, conversationId: chatStore.conversationId })
+    JSON.stringify({
+      type: 'chat',
+      message: input.value.message,
+      conversationId: chatStore.conversationId,
+      webEnabled: webEnabled.value,
+      attachmentIds: attachmentIds.value
+    })
   );
   input.value.message = '';
 };
@@ -410,6 +426,7 @@ const insertNewline = () => {
 };
 
 const handShortcut = (e: KeyboardEvent) => {
+  if (e.isComposing) return;
   if (e.key === 'Enter') {
     e.preventDefault();
 
@@ -438,29 +455,38 @@ onUnmounted(() => {
     <div
       class="pointer-events-none absolute inset-x-0 h-6 from-white/95 to-transparent bg-gradient-to-t -top-6 dark:from-[#1c1c1c]/95"
     />
-    <div
-      class="chat-input-shell mx-auto max-w-[960px] w-full flex items-end gap-2 rounded-2xl bg-white px-3.5 py-2.5 dark:bg-[#1f1f1f]"
-    >
-      <textarea
-        ref="inputRef"
-        v-model.trim="input.message"
-        placeholder="给 派聪明 发送消息，Enter 发送，Shift+Enter 换行"
-        class="text-body max-h-32 min-h-6 w-full flex-1 resize-none border-none bg-transparent py-1 text-14px caret-[rgb(var(--primary-color))] outline-none"
-        @keydown="handShortcut"
-      />
-      <NButton
-        :disabled="sendDisabled"
-        class="shrink-0 self-end"
-        size="small"
-        circle
-        :type="isSending ? 'warning' : 'primary'"
-        @click="handleSend"
+    <div class="chat-input-shell mx-auto max-w-[960px] w-full rounded-3xl bg-white px-4 py-3 dark:bg-[#1f1f1f]">
+      <ChatCapabilities
+        v-model:web-enabled="webEnabled"
+        v-model:attachment-ids="attachmentIds"
+        :disabled="isSending || preparingSession"
+        @busy="uploadingAttachment = $event"
       >
-        <template #icon>
-          <icon-material-symbols:stop-rounded v-if="isSending" class="text-16px" />
-          <icon-material-symbols:arrow-upward-rounded v-else class="text-16px" />
+        <textarea
+          ref="inputRef"
+          v-model.trim="input.message"
+          rows="2"
+          aria-label="消息内容"
+          placeholder="给派聪明发送消息"
+          class="text-body max-h-48 min-h-16 w-full resize-none border-none bg-transparent py-1 text-15px leading-6 caret-[rgb(var(--primary-color))] outline-none"
+          @keydown="handShortcut"
+        />
+        <template #send>
+          <NButton
+            :disabled="sendDisabled"
+            :aria-label="isSending ? '停止生成' : '发送消息'"
+            size="medium"
+            circle
+            :type="isSending ? 'warning' : 'primary'"
+            @click="handleSend"
+          >
+            <template #icon>
+              <icon-material-symbols:stop-rounded v-if="isSending" class="text-20px" />
+              <icon-material-symbols:arrow-upward-rounded v-else class="text-20px" />
+            </template>
+          </NButton>
         </template>
-      </NButton>
+      </ChatCapabilities>
     </div>
     <div class="mx-auto mt-1.5 max-w-[960px] w-full flex items-center justify-between px-1">
       <div class="flex items-center gap-2">

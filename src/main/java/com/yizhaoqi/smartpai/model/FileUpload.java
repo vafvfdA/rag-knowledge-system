@@ -23,6 +23,9 @@ import java.time.LocalDateTime;
         }
 )
 public class FileUpload {
+    private Integer reusedEmbeddingChunks;
+    @Column(length=32) private String replacesMd5;
+    @Column(length=32) private String supersededBy;
     public static final int STATUS_UPLOADING = 0;
     public static final int STATUS_COMPLETED = 1;
     public static final int STATUS_MERGING = 2;

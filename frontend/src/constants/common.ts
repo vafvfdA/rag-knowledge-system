@@ -14,4 +14,5 @@ export const enableStatusOptions = [
 
 export const chunkSize = 5 * 1024 * 1024;
 
-export const uploadAccept = '.pdf,.doc,.docx,.txt';
+export const uploadAccept =
+  '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.json,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff';

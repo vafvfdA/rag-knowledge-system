@@ -8,9 +8,9 @@
 #   resume-   跨文档：答案在简历 PDF 里，同时知识库里还有其他简历当干扰项
 #   neg-      无答案：知识库里没有答案或问题前提错误，不标期望文档，只评回答是否拒答、有没有编造
 # 期望文档按文件名匹配（忽略大小写）；换环境后文件名不变即可复用，文件名变了要改成 expectedFileMd5s。
-# expectedEvidence 是分块级标注：答案分块里一定会出现的短语，命中分块包含任意一个才算检索命中（匹配前做 NFKC 归一化并去掉空白）。
+# expectedEvidence 是分块级标注：答案分块里一定会出现的原文关键词，命中分块包含任意一个才算检索命中（匹配前做 NFKC 归一化并去掉空白）。
 # 只按文件判断时，召回同一份 PDF 里不相干的分块也算命中，Recall 会虚高；报告里的 docRecallAtK 保留了文件级口径用来对比。
-# 用短语而不是分块编号，是为了调整分块策略后标注依然有效。
+# 用关键词而不是分块编号，是为了调整分块策略后标注依然有效。
 
 {"id": "fact-01-springboot", "question": "派聪明基于哪个版本的 Spring Boot，使用哪个 Java 版本？", "expectedFileNames": ["paismart.pdf"], "expectedEvidence": ["Spring Boot 3.4.2"], "referenceAnswer": "派聪明基于 Spring Boot 3.4.2，使用 Java 17（JDK 17）开发，依赖管理用 Maven。"}
 {"id": "fact-02-es-version", "question": "派聪明用的 Elasticsearch 是哪个版本？", "expectedFileNames": ["paismart.pdf"], "expectedEvidence": ["Elasticsearch 8.10.0"], "referenceAnswer": "Elasticsearch 8.10.0。"}

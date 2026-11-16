@@ -14,6 +14,7 @@ import java.util.List;
  * 分块按上传者隔离：同一文件被多个用户上传时各有一份分块，所有读写都要同时带上 fileMd5 和 userId
  */
 public interface DocumentVectorRepository extends JpaRepository<DocumentVector, Long> {
+    java.util.Optional<DocumentVector> findFirstByFileMd5AndUserIdAndChunkId(String fileMd5, String userId, Integer chunkId);
     // 按分块顺序查询某个上传者的全部分块
     List<DocumentVector> findByFileMd5AndUserIdOrderByChunkIdAsc(String fileMd5, String userId);
 

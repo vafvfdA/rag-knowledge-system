@@ -222,22 +222,6 @@ file:
       num-workers: ${FILE_PARSING_LITEPARSE_NUM_WORKERS:0}
       timeout-seconds: ${FILE_PARSING_LITEPARSE_TIMEOUT_SECONDS:300}
 
-aliyun:
-  ocr:
-    enabled: ${ALIYUN_OCR_ENABLED:false}
-    endpoint: ${ALIYUN_OCR_ENDPOINT:ocr-api.cn-hangzhou.aliyuncs.com}
-    access-key-id: ${ALIYUN_OCR_ACCESS_KEY_ID:${ALIBABA_CLOUD_ACCESS_KEY_ID:}}
-    access-key-secret: ${ALIYUN_OCR_ACCESS_KEY_SECRET:${ALIBABA_CLOUD_ACCESS_KEY_SECRET:}}
-    type: ${ALIYUN_OCR_TYPE:Advanced}
-    output-coordinate: ${ALIYUN_OCR_OUTPUT_COORDINATE:points}
-    output-oricoord: ${ALIYUN_OCR_OUTPUT_ORICOORD:true}
-    output-row: ${ALIYUN_OCR_OUTPUT_ROW:false}
-    output-paragraph: ${ALIYUN_OCR_OUTPUT_PARAGRAPH:false}
-    output-table: ${ALIYUN_OCR_OUTPUT_TABLE:false}
-    connect-timeout-millis: ${ALIYUN_OCR_CONNECT_TIMEOUT_MILLIS:10000}
-    read-timeout-millis: ${ALIYUN_OCR_READ_TIMEOUT_MILLIS:60000}
-    callback-token: ${ALIYUN_OCR_CALLBACK_TOKEN:}
-
 knowledge:
   bootstrap:
     enabled: ${KNOWLEDGE_BOOTSTRAP_ENABLED:true}
@@ -407,6 +391,22 @@ log4j:
         tika: DEBUG
 
 deepseek:
+  # 独立工具和在线增强问答；不改变离线评测/embedding 的模型配置。
+  apps:
+    enabled: ${DEEPSEEK_APPS_ENABLED:true}
+    base-url: ${DEEPSEEK_APPS_BASE_URL:https://api.deepseek.com}
+    api-key: ${DEEPSEEK_APPS_API_KEY:}
+    model: ${DEEPSEEK_APPS_MODEL:deepseek-flash}
+    safety-enabled: ${DEEPSEEK_APPS_SAFETY_ENABLED:true}
+    ocr-enabled: ${DEEPSEEK_APPS_OCR_ENABLED:true}
+    timeout-seconds: 30
+    file-timeout-seconds: 180
+    max-page-chars: 16000
+    max-attachment-mb: 20
+    max-attachments: 5
+    attachment-hours: 24
+    daily-tool-requests: ${DEEPSEEK_APPS_DAILY_TOOL_REQUESTS:200}
+    daily-uploads: ${DEEPSEEK_APPS_DAILY_UPLOADS:20}
   api:
     # LLM 提供方配置
     url: ${DEEPSEEK_API_URL:https://api.deepseek.com/v1}
@@ -446,6 +446,23 @@ ai:
     max-reference-chars: 800
     max-completion-tokens: 800
     timeout-seconds: ${AI_CITATION_VERIFICATION_TIMEOUT_SECONDS:20}
+
+# 工具价格、套餐成本预留与余额折算。显式映射 .env 名称，避免多词字段绑定歧义。
+document:
+  billing:
+    debit-llm-balance: ${DOCUMENT_BILLING_DEBIT_LLM_BALANCE:true}
+    ocr-per-thousand-pages: ${DOCUMENT_BILLING_OCR_PER_THOUSAND_PAGES:1.5}
+    search-per-thousand-requests: ${DOCUMENT_BILLING_SEARCH_PER_THOUSAND_REQUESTS:5}
+    fetch-per-thousand-requests: ${DOCUMENT_BILLING_FETCH_PER_THOUSAND_REQUESTS:5}
+    attachment-per-thousand-pages: ${DOCUMENT_BILLING_ATTACHMENT_PER_THOUSAND_PAGES:1.5}
+    vision-input-per-million: ${DOCUMENT_BILLING_VISION_INPUT_PER_MILLION:2}
+    vision-cached-input-per-million: ${DOCUMENT_BILLING_VISION_CACHED_INPUT_PER_MILLION:0.04}
+    vision-output-per-million: ${DOCUMENT_BILLING_VISION_OUTPUT_PER_MILLION:8}
+    price-version: ${DOCUMENT_BILLING_PRICE_VERSION:deepseek-2026-11-14}
+    usable-revenue-fraction: ${DOCUMENT_BILLING_USABLE_REVENUE_FRACTION:0.8}
+    embedding-cny-per-million: ${DOCUMENT_BILLING_EMBEDDING_CNY_PER_MILLION:0.5}
+    llm-tokens-per-cny: ${DOCUMENT_BILLING_LLM_TOKENS_PER_CNY:}
+    holidays: ${DOCUMENT_BILLING_HOLIDAYS:}
 
 # 微信支付相关配置
 wx:

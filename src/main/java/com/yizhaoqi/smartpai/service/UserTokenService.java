@@ -174,6 +174,12 @@ public class UserTokenService {
         recordTokenConsume(userId, UserTokenRecord.TokenType.EMBEDDING, tokens, currentBalance, currentBalance - tokens);
     }
 
+    /** The document ledger owns the Redis debit; include its settled consumption in existing daily reports. */
+    @Transactional(rollbackFor=Exception.class)
+    public void recordDocumentConsumption(String userId,long amount,long before,long after) {
+        if(amount>0)recordTokenConsume(userId,UserTokenRecord.TokenType.LLM,Math.toIntExact(amount),before,after);
+    }
+
 
     // 用于总的请求次数记录
     private String buildQuotaKey(String scope, String userId) {
@@ -391,6 +397,8 @@ public class UserTokenService {
         try {
             LocalDate today = LocalDate.now();
 
+            userRepository.lockForAccounting(Long.valueOf(userId));
+
             // 查找当天已存在的消耗记录
             userTokenRecordRepository.findByUserIdAndRecordDateAndTokenTypeAndChangeType(
                     userId, today, tokenType, UserTokenRecord.ChangeType.CONSUME
@@ -414,7 +422,7 @@ public class UserTokenService {
                         record.setAmount((long) amount);
                         record.setBalanceBefore(balanceBefore);
                         record.setBalanceAfter(balanceAfter);
-                        record.setReason("对话使用");
+                        record.setReason(tokenType==UserTokenRecord.TokenType.LLM?"对话与文档解析使用":"知识库向量化与检索使用");
                         record.setRequestCount(1L);
                         userTokenRecordRepository.save(record);
                         logger.debug("新建 Token 消耗记录：userId={}, type={}, amount={}", userId, tokenType, amount);
@@ -422,6 +430,7 @@ public class UserTokenService {
             );
         } catch (Exception e) {
             logger.error("记录 Token 消耗失败：userId={}, type={}, amount={}", userId, tokenType, amount, e);
+            throw new IllegalStateException("Token 消耗记录未保存",e);
         }
     }
 

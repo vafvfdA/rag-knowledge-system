@@ -55,8 +55,13 @@ public class ChatGenerationStateService {
      * @return null 表示占用成功，调用方用 generationId 发起新的生成；否则返回正在进行中的同一请求的 generationId，调用方应复用它
      */
     public String claimRequest(String userId, String conversationId, String question, String generationId) {
-        String key = requestKey(userId, conversationId, question);
+        return claimRequest(userId, conversationId, question, generationId, "");
+    }
+
+    public String claimRequest(String userId, String conversationId, String question, String generationId, String context) {
+        String key = requestKey(userId, conversationId, question + context);
         if (Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(key, generationId, REQUEST_DEDUP_TTL))) {
+            redisTemplate.opsForValue().set("chat:request-key:" + generationId, key, GENERATION_TTL);
             return null;
         }
         String existing = redisTemplate.opsForValue().get(key);
@@ -69,6 +74,7 @@ public class ChatGenerationStateService {
         }
         // 前一个请求已经结束，这次是用户重新提问
         redisTemplate.opsForValue().set(key, generationId, REQUEST_DEDUP_TTL);
+        redisTemplate.opsForValue().set("chat:request-key:" + generationId, key, GENERATION_TTL);
         return null;
     }
 
@@ -76,10 +82,16 @@ public class ChatGenerationStateService {
      * 生成任务没能启动（如被限流）时释放幂等键，只释放自己占用的
      */
     public void releaseRequest(String userId, String conversationId, String question, String generationId) {
-        String key = requestKey(userId, conversationId, question);
+        String saved = redisTemplate.opsForValue().get("chat:request-key:" + generationId);
+        String key = saved == null ? requestKey(userId, conversationId, question) : saved;
         if (generationId.equals(redisTemplate.opsForValue().get(key))) {
             redisTemplate.delete(key);
         }
+        redisTemplate.delete("chat:request-key:" + generationId);
+    }
+
+    public void replaceContent(String generationId, String content) {
+        redisTemplate.opsForValue().set(contentKey(generationId), content, GENERATION_TTL);
     }
 
     public void appendChunk(String generationId, String chunk) {

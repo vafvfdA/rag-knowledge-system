@@ -72,7 +72,9 @@ public class FileProcessingConsumer {
         // 分块和索引按上传者隔离，以认领到的上传记录为准（旧消息可能没有 userId）
         String ownerUserId = lease.userId();
 
-        try (InputStream fileStream = openSourceStream(task)) {
+        String payer=task.getRequesterId()==null||task.getRequesterId().isBlank()?ownerUserId:task.getRequesterId();
+        try (var work=com.yizhaoqi.smartpai.service.parse.DocumentWorkContext.open(ownerUserId,payer,task.getFileMd5());
+             InputStream fileStream = openSourceStream(task)) {
             // 先清理这个上传者上一次处理留下的分块和索引，重复投递、中途失败重试都从干净状态重新解析，不会插入重复分块；
             // 其他用户上传的同一文件不受影响
             documentService.clearIndexedData(task.getFileMd5(), ownerUserId);
@@ -94,6 +96,7 @@ public class FileProcessingConsumer {
                     () -> leaseService.heartbeat(lease)
             );
             if (leaseService.complete(lease, vectorizationResult)) {
+                documentService.retireSupersededIndex(task.getFileMd5(),ownerUserId);
                 log.info("向量化完成，fileMd5: {}", task.getFileMd5());
                 publishVectorized(task.getFileMd5(), ownerUserId);
             }
