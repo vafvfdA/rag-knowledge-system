@@ -148,6 +148,30 @@ public class UserService {
             inviteCodeService.consume(inviteCode, username);
         }
     }
+
+    /** 扫码身份由可信桥接验证；不套用旧密码注册的邀请码门槛。 */
+    @Transactional
+    public User loginOrRegisterWechat(String appId, String openId) {
+        Optional<User> existing = userRepository.findByWechatAppIdAndWechatOpenId(appId, openId);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        ensureDefaultOrgTagExists();
+        User user = new User();
+        String username = "wx_" + UUID.randomUUID().toString().replace("-", "");
+        user.setUsername(username);
+        // 不生成可用于密码登录的凭据；保留旧表 NOT NULL 约束。
+        user.setPassword("!WECHAT_ONLY");
+        user.setWechatAppId(appId);
+        user.setWechatOpenId(openId);
+        user.setRole(User.Role.USER);
+        userRepository.saveAndFlush(user);
+        String privateTagId = PRIVATE_TAG_PREFIX + username;
+        createPrivateOrgTag(privateTagId, username, user);
+        user.setOrgTags(DEFAULT_ORG_TAG + "," + privateTagId);
+        user.setPrimaryOrg(privateTagId);
+        return userRepository.save(user);
+    }
     
     /**
      * 创建用户的私人组织标签

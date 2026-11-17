@@ -4,9 +4,12 @@ const webEnabled = ref(false);
 const attachmentIds = ref<string[]>([]);
 const uploadingAttachment = ref(false);
 const chatStore = useChatStore();
+const { routerPushByKey } = useRouterPush();
 const { connectionStatus, input, isRateLimited, list, rateLimitRemainingSeconds, wsData } = storeToRefs(chatStore);
 
 function buildWsErrorMessage(data: Record<string, any>) {
+  const balanceMessage = String(data.message || data.error || '');
+  if (balanceMessage.includes('余额不足')) return '余额不足，请充值后继续使用';
   if (data.code === 429) {
     const retryAfterSeconds = Number(data.retryAfterSeconds || 0);
     const baseMessage = data.message || '聊天请求过于频繁';
@@ -151,7 +154,17 @@ function handleErrorPayload(assistant: Api.Chat.Message, payload: Record<string,
   markExecutingToolsAsFailed(assistant);
   stopGenerationStatusMonitor();
 
-  if (Number(payload.code) === 429) {
+  if (message.includes('余额不足')) {
+    window.$dialog?.warning({
+      title: '余额不足',
+      content: '充值后即可继续使用；有邀请码可在账号菜单领取福利。',
+      positiveText: '去充值',
+      negativeText: '稍后再说',
+      onPositiveClick: () => {
+        routerPushByKey('recharge');
+      }
+    });
+  } else if (Number(payload.code) === 429) {
     window.$message?.warning(message);
   } else {
     window.$message?.error(message);

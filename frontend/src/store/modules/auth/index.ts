@@ -30,6 +30,7 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
   const userInfo: Api.Auth.UserInfo = reactive({ ...defaultUserInfo });
 
   const isAdmin = computed(() => userInfo.role === 'ADMIN');
+  const displayName = computed(() => (userInfo.requiresRecharge ? `微信用户${userInfo.id}` : userInfo.username));
 
   /** is super role in static route */
   const isStaticSuper = computed(() => {
@@ -136,6 +137,17 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
     return false;
   }
 
+  async function completeWechatLogin(loginToken: Api.Auth.LoginToken) {
+    const pass = await loginByToken(loginToken);
+    if (!pass) {
+      await resetStore();
+      return false;
+    }
+    const cleared = checkTabClear();
+    await redirectFromLogin(!cleared);
+    return true;
+  }
+
   async function loginByToken(loginToken: Api.Auth.LoginToken) {
     // 1. stored in the localStorage, the later requests need it in headers
     localStg.set('token', loginToken.token);
@@ -195,6 +207,7 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
   return {
     token,
     userInfo,
+    displayName,
     isStaticSuper,
     isLogin,
     isAdmin,
@@ -203,6 +216,8 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
     login,
     logout,
     initUserInfo,
+    getUserInfo,
+    completeWechatLogin,
     setToken
   };
 });

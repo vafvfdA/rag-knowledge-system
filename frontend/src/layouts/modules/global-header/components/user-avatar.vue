@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { VNode } from 'vue';
 import { useAuthStore } from '@/store/modules/auth';
 import { useRouterPush } from '@/hooks/common/router';
 import { useSvgIcon } from '@/hooks/common/icon';
 import { $t } from '@/locales';
+import InviteBenefit from './invite-benefit.vue';
 
 defineOptions({
   name: 'UserAvatar'
@@ -18,7 +19,9 @@ function loginOrRegister() {
   toLogin();
 }
 
-type DropdownKey = 'logout';
+const showInviteBenefit = ref(false);
+
+type DropdownKey = 'logout' | 'invite-benefit' | 'recharge';
 
 type DropdownOption =
   | {
@@ -40,6 +43,14 @@ const options = computed(() => {
     }
   ];
 
+  opts.unshift({ key: 'recharge', label: '余额充值', icon: SvgIconVNode({ icon: 'ph:wallet', fontSize: 18 }) });
+  if (authStore.userInfo.inviteEligible) {
+    opts.unshift({
+      key: 'invite-benefit',
+      label: '领取邀请福利',
+      icon: SvgIconVNode({ icon: 'ph:gift', fontSize: 18 })
+    });
+  }
   return opts;
 });
 
@@ -56,7 +67,9 @@ function logout() {
 }
 
 function handleDropdown(key: DropdownKey) {
-  if (key === 'logout') {
+  if (key === 'invite-benefit') {
+    showInviteBenefit.value = true;
+  } else if (key === 'logout') {
     logout();
   } else {
     // If your other options are jumps from other routes, they will be directly supported here
@@ -73,10 +86,11 @@ function handleDropdown(key: DropdownKey) {
     <div>
       <ButtonIcon>
         <SvgIcon icon="ph:user-circle" class="text-icon-large" />
-        <span class="text-16px font-medium">{{ authStore.userInfo.username }}</span>
+        <span class="max-w-120px truncate text-16px font-medium lt-sm:max-w-80px">{{ authStore.displayName }}</span>
       </ButtonIcon>
     </div>
   </NDropdown>
+  <InviteBenefit v-model:show="showInviteBenefit" />
 </template>
 
 <style scoped></style>

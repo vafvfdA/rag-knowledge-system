@@ -49,6 +49,7 @@ public class SecurityConfig {
                             .requestMatchers("/chat/**", "/ws/**").permitAll()
                             // 允许登录注册接口
                             .requestMatchers("/api/v1/users/register", "/api/v1/users/login").permitAll()
+                            .requestMatchers("/api/v1/auth/wechat/**").permitAll()
                             // 允许测试接口
                             .requestMatchers("/api/v1/test/**").permitAll()
                             // LiteParse OCR 回调接口：使用每次启动生成的随机回调令牌校验

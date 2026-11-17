@@ -193,6 +193,7 @@ const local: App.I18n.Schema = {
         loginSuccess: 'Login successfully',
         welcomeBack: 'Welcome back, {userName} !'
       },
+      wechatLogin: { title: 'WeChat QR login' },
       pwdLogin: {
         title: 'Password Login',
         rememberMe: 'Remember username and password',

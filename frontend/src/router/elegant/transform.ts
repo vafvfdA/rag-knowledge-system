@@ -171,7 +171,7 @@ const routeMap: RouteMap = {
   "iframe-page": "/iframe-page/:url",
   "invite-code": "/invite-code",
   "knowledge-base": "/knowledge-base",
-  "login": "/login/:module(pwd-login|code-login|register|reset-pwd|bind-wechat)?",
+  "login": "/login/:module(wechat-login|pwd-login|code-login|register|reset-pwd|bind-wechat)?",
   "model-provider": "/model-provider",
   "org-tag": "/org-tag",
   "personal-center": "/personal-center",

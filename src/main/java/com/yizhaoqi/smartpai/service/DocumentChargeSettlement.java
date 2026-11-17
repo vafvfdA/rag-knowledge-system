@@ -23,13 +23,14 @@ public class DocumentChargeSettlement {
         var receipt=redis.execute(new DefaultRedisScript<>("""
                 local saved=redis.call('GET',KEYS[2])
                 if saved then return saved end
-                local before=tonumber(redis.call('GET',KEYS[1]) or '0')
-                local after=redis.call('DECRBY',KEYS[1],ARGV[1])
+                local grant=tonumber(ARGV[2])
+                local before=tonumber(redis.call('GET',KEYS[1]) or '0')+grant
+                local after=redis.call('DECRBY',KEYS[1],ARGV[1])+grant
                 local receipt=tostring(before)..':'..tostring(after)
                 redis.call('SET',KEYS[2],receipt)
                 redis.call('INCR',KEYS[3])
                 return receipt
-                """,String.class),List.of("user:token:llm:"+row.getUserId(),"document:charge:"+id,"quota:llm:requests:user:"+row.getUserId()),String.valueOf(row.getChargedLlmTokens()));
+                """,String.class),List.of("user:token:llm:"+row.getUserId(),"document:charge:"+id,"quota:llm:requests:user:"+row.getUserId()),String.valueOf(row.getChargedLlmTokens()),String.valueOf(tokens.getInviteGrant(row.getUserId(),com.yizhaoqi.smartpai.model.UserTokenRecord.TokenType.LLM)));
         if(receipt==null)throw new IllegalStateException("文档费用扣减未确认");
         String[] values=receipt.split(":");row.setBalanceBefore(Long.valueOf(values[0]));row.setBalanceAfter(Long.valueOf(values[1]));
         tokens.recordDocumentConsumption(row.getUserId(),row.getChargedLlmTokens(),row.getBalanceBefore(),row.getBalanceAfter());

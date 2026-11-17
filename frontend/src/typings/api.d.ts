@@ -43,6 +43,9 @@ declare namespace Api {
       role: 'USER' | 'ADMIN';
       orgTags: string[];
       primaryOrg: string;
+      inviteEligible?: boolean;
+      inviteClaimed?: boolean;
+      requiresRecharge?: boolean;
     }
   }
 

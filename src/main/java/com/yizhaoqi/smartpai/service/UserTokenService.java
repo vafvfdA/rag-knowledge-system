@@ -79,6 +79,8 @@ public class UserTokenService {
      * @return LLM Token 余额
      */
     public Long getLlmTokenBalance(String userId) {
+        Long wechatBalance = getWechatBalance(userId, UserTokenRecord.TokenType.LLM);
+        if (wechatBalance != null) return wechatBalance;
         String key = buildLlmTokenKey(userId);
         String value = stringRedisTemplate.opsForValue().get(key);
         if (StringUtils.isBlank(value)) {
@@ -103,6 +105,8 @@ public class UserTokenService {
      * @return Embedding Token 余额
      */
     public Long getEmbeddingTokenBalance(String userId) {
+        Long wechatBalance = getWechatBalance(userId, UserTokenRecord.TokenType.EMBEDDING);
+        if (wechatBalance != null) return wechatBalance;
         String key = buildEmbeddingTokenKey(userId);
         String value = stringRedisTemplate.opsForValue().get(key);
         if (StringUtils.isBlank(value)) {
@@ -333,6 +337,42 @@ public class UserTokenService {
         return EMBEDDING_TOKEN_KEY_PREFIX + userId;
     }
 
+    /**
+     * 邀请额度持久化在用户行，Redis 仅保存充值减消耗的净额。
+     * 余额 = 净额 + 邀请快照，因此无需可能独立丢失的“已赠送”缓存标记。
+     */
+    private Long getWechatBalance(String userId, UserTokenRecord.TokenType type) {
+        User user;
+        try { user = userRepository.findById(Long.parseLong(userId)).orElse(null); }
+        catch (NumberFormatException e) { return null; }
+        if (user == null || user.getWechatOpenId() == null) return null;
+        String key = type == UserTokenRecord.TokenType.LLM ? buildLlmTokenKey(userId) : buildEmbeddingTokenKey(userId);
+        String value = stringRedisTemplate.opsForValue().get(key);
+        if (value == null) {
+            long restored = userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(userId, type, UserTokenRecord.ChangeType.INCREASE)
+                    - userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(userId, type, UserTokenRecord.ChangeType.CONSUME);
+            if (Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(key, String.valueOf(restored)))) {
+                value = String.valueOf(restored);
+            } else {
+                value = stringRedisTemplate.opsForValue().get(key);
+            }
+        }
+        if (value == null) throw new IllegalStateException("余额暂不可用");
+        return Math.addExact(Long.parseLong(value), inviteGrant(user, type));
+    }
+
+    public long getInviteGrant(String userId, UserTokenRecord.TokenType type) {
+        try {
+            return userRepository.findById(Long.parseLong(userId)).map(user -> inviteGrant(user, type)).orElse(0L);
+        } catch (NumberFormatException e) { return 0; }
+    }
+
+    private long inviteGrant(User user, UserTokenRecord.TokenType type) {
+        if (user.getWechatOpenId() == null) return 0;
+        Long grant = type == UserTokenRecord.TokenType.LLM ? user.getInviteLlmTokens() : user.getInviteEmbeddingTokens();
+        return grant == null ? 0 : grant;
+    }
+
     private long resolveInitToken(String userId, UsageQuotaProperties.DailyTokenQuota quota) {
         long adminInitTokens = quota.getAdminInitTokens();
         if (adminInitTokens > 0 && isAdminUser(userId)) {
@@ -464,7 +504,8 @@ public class UserTokenService {
      * @return 总 Token 增加量
      */
     public Long getUserTotalIncreaseTokens(String userId, UserTokenRecord.TokenType tokenType) {
-        return userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
+        long granted = getInviteGrant(userId, tokenType);
+        return granted + userTokenRecordRepository.sumAmountByUserIdAndTokenTypeAndChangeType(
                 userId, tokenType, UserTokenRecord.ChangeType.INCREASE
         );
     }

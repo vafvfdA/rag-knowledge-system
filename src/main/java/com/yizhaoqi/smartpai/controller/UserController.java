@@ -49,6 +49,21 @@ public class UserController {
     @Autowired
     private UserTokenService userTokenService;
 
+    @Autowired
+    private com.yizhaoqi.smartpai.service.InviteCodeService inviteCodeService;
+
+    @PostMapping("/invite-benefit")
+    public ResponseEntity<?> redeemInvite(@RequestBody Map<String, String> body, java.security.Principal principal) {
+        try {
+            rateLimitService.checkRegisterByIp("invite-user:" + principal.getName());
+            return ResponseEntity.ok(Map.of("code", 200, "data", inviteCodeService.redeem(principal.getName(), body.get("code"))));
+        } catch (RateLimitExceededException e) {
+            return buildRateLimitResponse(e);
+        } catch (CustomException e) {
+            return ResponseEntity.status(e.getStatus()).body(Map.of("code", e.getStatus().value(), "message", e.getMessage()));
+        }
+    }
+
     // 用户注册接口
     // 接收用户请求体中的用户名和密码，并调用用户服务进行注册
     @PostMapping("/register")
@@ -188,6 +203,9 @@ public class UserController {
             displayUserData.put("id", user.getId());
             displayUserData.put("username", user.getUsername());
             displayUserData.put("role", user.getRole());
+            displayUserData.put("inviteEligible", user.getWechatOpenId() != null && user.getInviteClaimedAt() == null);
+            displayUserData.put("inviteClaimed", user.getInviteClaimedAt() != null);
+            displayUserData.put("requiresRecharge", user.getWechatOpenId() != null);
             
             // 添加组织标签信息
             if (user.getOrgTags() != null && !user.getOrgTags().isEmpty()) {

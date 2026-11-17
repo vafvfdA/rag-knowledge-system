@@ -91,6 +91,18 @@ admin:
 
 app:
   auth:
+    # 与派简历共用 paicoding 服务号网关，但使用独立的签名密钥和 ps_ 场景。
+    wechat-service:
+      enabled: ${PAISMART_WECHAT_LOGIN_ENABLED:false}
+      gateway-base-url: ${PAISMART_WECHAT_GATEWAY_BASE_URL:}
+      gateway-qr-path: /api/internal/paismart/wechat/qrcodes
+      bridge-secret: ${PAISMART_WECHAT_BRIDGE_SECRET:}
+      account-app-id: ${PAISMART_WECHAT_APP_ID:}
+      scene-prefix: ps_
+      challenge-ttl-seconds: 300
+    invite-benefit:
+      llm-tokens: ${APP_AUTH_INVITE_LLM_TOKENS:10000}
+      embedding-tokens: ${APP_AUTH_INVITE_EMBEDDING_TOKENS:10000}
     registration:
       # OPEN: 开放注册
       # INVITE_ONLY: 必须邀请码

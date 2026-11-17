@@ -447,7 +447,9 @@ async function handleSourceFileClick(fileInfo: {
         <SvgIcon icon="ph:user-circle" class="text-icon-large color-white" />
       </NAvatar>
       <div class="flex-col gap-1">
-        <NText class="text-4 font-bold">{{ msg.username || authStore.userInfo.username }}</NText>
+        <NText class="text-4 font-bold">
+          {{ !msg.username || msg.username === authStore.userInfo.username ? authStore.displayName : msg.username }}
+        </NText>
         <NText class="text-muted text-3">{{ formatDate(msg.timestamp) }}</NText>
       </div>
     </div>
