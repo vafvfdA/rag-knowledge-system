@@ -32,6 +32,22 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/v1/documents")
 public class DocumentController {
+    @Autowired
+    private com.yizhaoqi.smartpai.service.parse.KnowledgeVisualEvidenceService visualEvidence;
+
+    @GetMapping(value = "/visual-evidence", produces = "image/png")
+    public ResponseEntity<byte[]> visualEvidence(@RequestAttribute("userId") String userId,
+            @RequestParam String owner, @RequestParam String fileMd5, @RequestParam int chunkId) throws java.io.IOException {
+        try {
+            return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                    .body(visualEvidence.image(userId, owner, fileMd5, chunkId));
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            // 返回实际状态，避免 servlet /error 转发把文档 404 变成登录权限错误。
+            return ResponseEntity.status(e.getStatusCode()).header("Cache-Control", "private, no-store").build();
+        } catch (IOException e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).header("Cache-Control", "private, no-store").build();
+        }
+    }
 
     @Autowired
     private DocumentService documentService;
@@ -119,7 +135,7 @@ public class DocumentController {
         try {
             LogUtils.logBusiness("REINDEX_DOCUMENT", userId, "接收到重建文档索引请求: fileMd5=%s, role=%s", fileMd5, role);
 
-            Optional<FileUpload> fileOpt = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+            Optional<FileUpload> fileOpt = findTargetUpload(fileMd5, userId);
             if (fileOpt.isEmpty()) {
                 monitor.end("重建失败：文档不存在");
                 Map<String, Object> response = new HashMap<>();
@@ -137,7 +153,7 @@ public class DocumentController {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
             }
 
-            var result = documentService.reindexDocument(fileMd5, userId);
+            var result = documentService.reindexDocument(fileMd5, file.getUserId(), userId);
             monitor.end("文档索引重建成功");
 
             Map<String, Object> data = new HashMap<>();
@@ -172,7 +188,7 @@ public class DocumentController {
         try {
             LogUtils.logBusiness("RETRY_VECTORIZATION_ASYNC", userId, "接收到异步向量化重试请求: fileMd5=%s, role=%s", fileMd5, role);
 
-            Optional<FileUpload> fileOpt = fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5);
+            Optional<FileUpload> fileOpt = findTargetUpload(fileMd5, userId);
             if (fileOpt.isEmpty()) {
                 monitor.end("重试失败：文档不存在");
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
@@ -190,7 +206,7 @@ public class DocumentController {
                 ));
             }
 
-            FileUpload queuedFile = documentService.enqueueAsyncVectorizationRetry(fileMd5, userId);
+            FileUpload queuedFile = documentService.enqueueAsyncVectorizationRetry(fileMd5, file.getUserId(), userId);
             monitor.end("异步向量化重试任务已提交");
 
             Map<String, Object> data = new HashMap<>();
@@ -318,7 +334,7 @@ public class DocumentController {
     }
 
     private List<Map<String, Object>> convertFilesToResponse(List<FileUpload> files) {
-        return files.stream().map(file -> {
+        return files.stream().filter(file->file.getSupersededBy()==null).map(file -> {
             Map<String, Object> dto = new HashMap<>();
             dto.put("id", file.getId());
             dto.put("fileMd5", file.getFileMd5());
@@ -335,6 +351,8 @@ public class DocumentController {
             dto.put("estimatedChunkCount", file.getEstimatedChunkCount());
             dto.put("actualEmbeddingTokens", file.getActualEmbeddingTokens());
             dto.put("actualChunkCount", file.getActualChunkCount());
+            dto.put("reusedEmbeddingChunks", file.getReusedEmbeddingChunks());
+            dto.put("replacesMd5", file.getReplacesMd5());
             dto.put("vectorizationStatus", file.getVectorizationStatus());
             dto.put("vectorizationErrorMessage", file.getVectorizationErrorMessage());
             dto.put("orgTagName", getOrgTagName(file.getOrgTag()));
@@ -946,4 +964,13 @@ public class DocumentController {
             return tagId; // 发生错误时返回原tagId
         }
     }
-} 
+
+    /**
+     * 同一文件可以被多个用户各自上传：优先取当前用户自己的那一份；自己没有上传过时取最新一份，
+     * 交给后面的权限判断（只有管理员能操作别人的文件）
+     */
+    private Optional<FileUpload> findTargetUpload(String fileMd5, String userId) {
+        return fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, userId)
+                .or(() -> fileUploadRepository.findFirstByFileMd5OrderByCreatedAtDesc(fileMd5));
+    }
+}

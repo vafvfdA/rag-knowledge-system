@@ -1,6 +1,7 @@
 package com.yizhaoqi.smartpai.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.CountResponse;
@@ -8,6 +9,7 @@ import co.elastic.clients.elasticsearch.core.DeleteByQueryRequest;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import com.yizhaoqi.smartpai.entity.EsDocument;
+import com.yizhaoqi.smartpai.service.index.KnowledgeIndexNames;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,32 +27,32 @@ public class ElasticsearchService {
     private ElasticsearchClient esClient;
 
     /**
-     * 批量索引文档到Elasticsearch中
-     * 通过接收一个EsDocument对象列表，将这些文档批量索引到名为"knowledge_base"的索引中
-     * 使用Elasticsearch的Bulk API来执行批量索引操作，以提高索引效率
+     * 批量索引文档到知识库别名（别名指向当前线上的物理索引）
      *
      * @param documents 文档列表，每个文档都将被索引到Elasticsearch中
      */
     public void bulkIndex(List<EsDocument> documents) {
+        bulkIndex(KnowledgeIndexNames.ALIAS, documents);
+    }
+
+    /**
+     * 批量索引文档到指定索引（embedding 重建任务写入新版本索引时使用）
+     */
+    public void bulkIndex(String index, List<EsDocument> documents) {
         try {
-            logger.info("开始批量索引文档到Elasticsearch，文档数量: {}", documents.size());
-            
-            // 将文档列表转换为批量操作列表，每个文档都对应一个索引操作
+            logger.info("开始批量索引文档到Elasticsearch，index: {}, 文档数量: {}", index, documents.size());
+
             List<BulkOperation> bulkOperations = documents.stream()
                     .map(doc -> BulkOperation.of(op -> op.index(idx -> idx
-                            .index("knowledge_base") // 指定索引名称
-                            .id(doc.getId()) // 使用文档的ID作为Elasticsearch中的文档ID
-                            .document(doc) // 将文档对象作为数据源
+                            .index(index)
+                            .id(doc.getId())
+                            .document(doc)
                     )))
                     .toList();
 
-            // 创建BulkRequest对象，并将批量操作列表添加到请求中
             BulkRequest request = BulkRequest.of(b -> b.operations(bulkOperations));
-            
-            // 执行批量索引操作
             BulkResponse response = esClient.bulk(request);
-            
-            // 检查响应结果
+
             if (response.errors()) {
                 logger.error("批量索引过程中发生错误:");
                 for (BulkResponseItem item : response.items()) {
@@ -59,25 +61,32 @@ public class ElasticsearchService {
                     }
                 }
                 throw new RuntimeException("批量索引部分失败，请检查日志");
-            } else {
-                logger.info("批量索引成功完成，文档数量: {}", documents.size());
             }
+            logger.info("批量索引成功完成，index: {}, 文档数量: {}", index, documents.size());
         } catch (Exception e) {
-            logger.error("批量索引失败，文档数量: {}", documents.size(), e);
-            // 如果发生异常，抛出运行时异常，表明批量索引失败
+            logger.error("批量索引失败，index: {}, 文档数量: {}", index, documents.size(), e);
             throw new RuntimeException("批量索引失败", e);
         }
     }
 
     /**
-     * 根据file_md5删除文档
+     * 删除某个上传者的文件分块，不影响其他用户上传的同一文件。
+     * 同时清理所有版本索引（线上、重建中、保留用于回滚的旧索引），避免回滚后已删除的文档"复活"。
+     *
      * @param fileMd5 文件指纹
+     * @param userId  上传者 ID
      */
-    public void deleteByFileMd5(String fileMd5) {
+    public void deleteByFileMd5AndUserId(String fileMd5, String userId) {
+        deleteByFileMd5AndUserId(KnowledgeIndexNames.ALL_INDICES_PATTERN, fileMd5, userId);
+    }
+
+    public void deleteByFileMd5AndUserId(String index, String fileMd5, String userId) {
         try {
             DeleteByQueryRequest request = DeleteByQueryRequest.of(d -> d
-                    .index("knowledge_base")
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
+                    .index(index)
+                    .allowNoIndices(true)
+                    .ignoreUnavailable(true)
+                    .query(fileOwnerQuery(fileMd5, userId))
             );
             esClient.deleteByQuery(request);
         } catch (Exception e) {
@@ -85,15 +94,45 @@ public class ElasticsearchService {
         }
     }
 
-    public long countByFileMd5(String fileMd5) {
+    public long countByFileMd5AndUserId(String fileMd5, String userId) {
+        return countByFileMd5AndUserId(KnowledgeIndexNames.ALIAS, fileMd5, userId);
+    }
+
+    public long countByFileMd5AndUserId(String index, String fileMd5, String userId) {
         try {
             CountResponse response = esClient.count(c -> c
-                    .index("knowledge_base")
-                    .query(q -> q.term(t -> t.field("fileMd5").value(fileMd5)))
+                    .index(index)
+                    .query(fileOwnerQuery(fileMd5, userId))
             );
             return response.count();
         } catch (Exception e) {
             throw new RuntimeException("统计文档失败", e);
         }
+    }
+
+    /**
+     * 统计指定索引中某上传者的文件由指定 embedding 模型版本生成的分块数，用于重建任务的幂等续建判断
+     */
+    public long countByFileMd5AndUserIdAndModelVersion(String index, String fileMd5, String userId, String modelVersion) {
+        try {
+            CountResponse response = esClient.count(c -> c
+                    .index(index)
+                    .query(q -> q.bool(b -> b
+                            .filter(fileOwnerQuery(fileMd5, userId))
+                            .filter(f -> f.term(t -> t.field("modelVersion").value(modelVersion)))))
+            );
+            return response.count();
+        } catch (Exception e) {
+            throw new RuntimeException("统计文档失败", e);
+        }
+    }
+
+    /**
+     * 某个上传者的某个文件：fileMd5 和 userId 同时匹配
+     */
+    static Query fileOwnerQuery(String fileMd5, String userId) {
+        return Query.of(q -> q.bool(b -> b
+                .filter(f -> f.term(t -> t.field("fileMd5").value(fileMd5)))
+                .filter(f -> f.term(t -> t.field("userId").value(userId)))));
     }
 }

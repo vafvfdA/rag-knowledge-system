@@ -14,7 +14,17 @@
         "type": "text",
         "index": false
       },
+      "fileName": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      },
       "textContent": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      },
+      "chunkContext": {
         "type": "text",
         "analyzer": "ik_max_word",
         "search_analyzer": "ik_smart"
@@ -34,7 +44,7 @@
       "orgTag": {
         "type": "keyword"
       },
-      "isPublic": {
+      "public": {
         "type": "boolean"
       }
     }

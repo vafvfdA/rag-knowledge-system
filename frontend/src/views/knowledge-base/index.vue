@@ -51,7 +51,7 @@ function canManageFile(row: Api.KnowledgeBase.UploadTask) {
 function renderIcon(fileName: string) {
   const ext = getFileExt(fileName);
   if (ext) {
-    if (uploadAccept.split(',').includes(`.${ext}`)) return <SvgIcon localIcon={ext} class="mx-4 text-12" />;
+    if (['pdf', 'doc', 'docx', 'txt'].includes(ext)) return <SvgIcon localIcon={ext} class="mx-4 text-12" />;
     return <SvgIcon localIcon="dflt" class="mx-4 text-12" />;
   }
   return null;
@@ -147,7 +147,16 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
       key: 'isPublic',
       title: '是否公开',
       width: 100,
-      render: row => (row.public || row.isPublic ? <NTag type="success">公开</NTag> : <NTag type="warning">私有</NTag>)
+      render: row =>
+        row.public || row.isPublic ? (
+          <NTag bordered={false} type="success">
+            公开
+          </NTag>
+        ) : (
+          <NTag bordered={false} type="warning">
+            私有
+          </NTag>
+        )
     },
     {
       key: 'createdAt',
@@ -158,11 +167,14 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
     {
       key: 'operate',
       title: '操作',
-      width: 180,
+      width: 260,
       render: row => (
         <div class="flex gap-4">
           {canManageFile(row) ? renderResumeUploadButton(row) : null}
-          <NButton type="primary" ghost size="small" onClick={() => handleFilePreview(row.fileName, row.fileMd5)}>
+          {String(row.userId) === String(authStore.userInfo.id) && row.vectorizationStatus === 'COMPLETED' ? (
+            <NButton type="primary" quaternary size="small" onClick={() => handleVersionUpdate(row)}>更新版本</NButton>
+          ) : null}
+          <NButton type="primary" quaternary size="small" onClick={() => handleFilePreview(row.fileName, row.fileMd5)}>
             预览
           </NButton>
           {canManageFile(row) ? (
@@ -170,7 +182,7 @@ const { columns, columnChecks, data, getData, loading, mobilePagination } = useT
               {{
                 default: () => '确认删除当前文件吗？',
                 trigger: () => (
-                  <NButton type="error" ghost size="small">
+                  <NButton type="error" quaternary size="small">
                     删除
                   </NButton>
                 )
@@ -219,6 +231,8 @@ function syncTaskFromServer(target: Api.KnowledgeBase.UploadTask, source: Api.Kn
     estimatedChunkCount: source.estimatedChunkCount,
     actualEmbeddingTokens: source.actualEmbeddingTokens,
     actualChunkCount: source.actualChunkCount,
+    reusedEmbeddingChunks: source.reusedEmbeddingChunks,
+    replacesMd5: source.replacesMd5,
     vectorizationStatus: source.vectorizationStatus,
     vectorizationErrorMessage: source.vectorizationErrorMessage
   });
@@ -266,7 +280,13 @@ async function handleDelete(fileMd5: string) {
 
 // #region 文件上传
 const uploadVisible = ref(false);
+const replacement = ref<Api.KnowledgeBase.UploadTask | null>(null);
+function handleVersionUpdate(row: Api.KnowledgeBase.UploadTask) {
+  replacement.value = row;
+  uploadVisible.value = true;
+}
 function handleUpload() {
+  replacement.value = null;
   uploadVisible.value = true;
 }
 // #endregion
@@ -280,22 +300,32 @@ function handleSearch() {
 
 // 渲染上传状态
 function renderStatus(status: UploadStatus, percentage: number) {
-  if (status === UploadStatus.Completed) return <NTag type="success">已完成</NTag>;
-  else if (status === UploadStatus.Break) return <NTag type="error">上传中断</NTag>;
+  if (status === UploadStatus.Completed)
+    return (
+      <NTag bordered={false} type="success">
+        已完成
+      </NTag>
+    );
+  else if (status === UploadStatus.Break)
+    return (
+      <NTag bordered={false} type="error">
+        上传中断
+      </NTag>
+    );
   return <NProgress percentage={percentage} processing />;
 }
 
 function renderEstimatedEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
   if (!row.estimatedEmbeddingTokens) {
-    return <span class="text-xs text-stone-400">-</span>;
+    return <span class="text-muted text-xs">-</span>;
   }
 
   const estimatedTokenLabel = Number(row.estimatedEmbeddingTokens).toLocaleString();
   const estimatedChunkLabel = Number(row.estimatedChunkCount || 0).toLocaleString();
   return (
-    <div class="text-xs text-stone-600 leading-5">
+    <div class="text-muted text-xs leading-5">
       <div>{estimatedTokenLabel} Tokens</div>
-      <div class="text-stone-400">{estimatedChunkLabel} 个切片</div>
+      <div class="text-muted">{estimatedChunkLabel} 个切片</div>
     </div>
   );
 }
@@ -337,7 +367,7 @@ async function handleRetryVectorization(row: Api.KnowledgeBase.UploadTask) {
 
 function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
   if (row.status !== UploadStatus.Completed) {
-    return <span class="text-xs text-stone-400">-</span>;
+    return <span class="text-muted text-xs">-</span>;
   }
 
   if (hasActualVectorizationUsage(row)) {
@@ -346,7 +376,8 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     return (
       <div class="text-xs text-emerald-700 leading-5">
         <div>{actualTokenLabel} Tokens</div>
-        <div class="text-stone-400">{actualChunkLabel} 个切片</div>
+        <div class="text-muted">{actualChunkLabel} 个切片</div>
+        {row.reusedEmbeddingChunks ? <div class="text-muted">复用 {row.reusedEmbeddingChunks} 个向量</div> : null}
       </div>
     );
   }
@@ -355,7 +386,7 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     return (
       <div class="text-xs text-sky-700 leading-5">
         <div>向量化处理中</div>
-        <div class="text-stone-400">完成后会回写实际 Tokens</div>
+        <div class="text-muted">完成后会回写实际 Tokens</div>
       </div>
     );
   }
@@ -364,12 +395,12 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     return (
       <div class="flex flex-col gap-6px text-xs leading-5">
         <div class="text-emerald-700 font-500">向量化已完成</div>
-        <NEllipsis tooltip lineClamp={2} class="text-stone-500">
+        <NEllipsis tooltip lineClamp={2} class="text-muted">
           {row.vectorizationErrorMessage || '历史数据未统计实际 Tokens，可按需重试回写'}
         </NEllipsis>
         {canRetryVectorization(row) ? (
           <div>
-            <NButton size="tiny" ghost onClick={() => handleRetryVectorization(row)}>
+            <NButton size="tiny" quaternary onClick={() => handleRetryVectorization(row)}>
               重试向量化
             </NButton>
           </div>
@@ -382,12 +413,12 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     return (
       <div class="flex flex-col gap-6px text-xs leading-5">
         <div class="text-rose-600 font-500">向量化失败</div>
-        <NEllipsis tooltip lineClamp={2} class="text-stone-500">
+        <NEllipsis tooltip lineClamp={2} class="text-muted">
           {row.vectorizationErrorMessage || '请检查 Embedding 额度或稍后重试'}
         </NEllipsis>
         {canRetryVectorization(row) ? (
           <div>
-            <NButton size="tiny" type="error" ghost onClick={() => handleRetryVectorization(row)}>
+            <NButton size="tiny" type="error" quaternary onClick={() => handleRetryVectorization(row)}>
               重试向量化
             </NButton>
           </div>
@@ -400,9 +431,9 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     return (
       <div class="flex flex-col gap-6px text-xs leading-5">
         <div class="text-amber-600">暂无实际向量化结果</div>
-        <div class="text-stone-400">可能仍在处理，或历史任务未回写结果</div>
+        <div class="text-muted">可能仍在处理，或历史任务未回写结果</div>
         <div>
-          <NButton size="tiny" ghost onClick={() => handleRetryVectorization(row)}>
+          <NButton size="tiny" quaternary onClick={() => handleRetryVectorization(row)}>
             重试向量化
           </NButton>
         </div>
@@ -410,9 +441,66 @@ function renderActualEmbeddingUsage(row: Api.KnowledgeBase.UploadTask) {
     );
   }
 
-  return <span class="text-xs text-stone-400">-</span>;
+  return <span class="text-muted text-xs">-</span>;
 }
 
+// 向量化状态由后端通过聊天 WebSocket 推送（document_status 事件），这里复用同一条连接
+const chatStore = useChatStore();
+const { wsData, connectionStatus } = storeToRefs(chatStore);
+
+interface DocumentStatusEvent {
+  type: 'document_status';
+  fileMd5: string;
+  status: UploadStatus;
+  vectorizationStatus: Api.KnowledgeBase.UploadTask['vectorizationStatus'];
+  vectorizationErrorMessage: string | null;
+  actualEmbeddingTokens: number | null;
+  actualChunkCount: number | null;
+}
+
+function applyDocumentStatus(event: DocumentStatusEvent) {
+  const rows = [...tasks.value, ...data.value].filter(item => item.fileMd5 === event.fileMd5);
+  if (rows.length === 0) {
+    // 其他页面上传的新文件，列表里还没有，整体刷新一次
+    getList();
+    return;
+  }
+  rows.forEach(row => {
+    Object.assign(row, {
+      vectorizationStatus: event.vectorizationStatus,
+      vectorizationErrorMessage: event.vectorizationErrorMessage,
+      actualEmbeddingTokens: event.actualEmbeddingTokens ?? undefined,
+      actualChunkCount: event.actualChunkCount ?? undefined
+    });
+  });
+  if (event.vectorizationStatus === 'COMPLETED') {
+    // 完成消息不含复用数量；重新拉取当前版本列表，移除已替换的旧版本。
+    getList();
+  }
+}
+
+watch(wsData, val => {
+  if (!val) return;
+  try {
+    const payload = JSON.parse(val);
+    if (payload?.type === 'document_status' && payload.fileMd5) {
+      applyDocumentStatus(payload as DocumentStatusEvent);
+    }
+  } catch {
+    // 非 JSON 消息（心跳等）忽略
+  }
+});
+
+// 断线期间的推送会丢失，重连后整体刷新一次
+watch(connectionStatus, (status, previous) => {
+  if (status === 'OPEN' && previous && previous !== 'OPEN') {
+    getList();
+  }
+});
+
+// 兜底查询：推送正常时 30 秒一次，WebSocket 没连上时退回 5 秒
+const FALLBACK_POLL_INTERVAL_MS = 30_000;
+const DISCONNECTED_POLL_INTERVAL_MS = 5_000;
 let vectorizationPollingTimer: number | null = null;
 
 function clearVectorizationPolling() {
@@ -429,10 +517,11 @@ function scheduleVectorizationPolling() {
     return;
   }
 
+  const interval = connectionStatus.value === 'OPEN' ? FALLBACK_POLL_INTERVAL_MS : DISCONNECTED_POLL_INTERVAL_MS;
   vectorizationPollingTimer = window.setTimeout(async () => {
     await getList();
     scheduleVectorizationPolling();
-  }, 3000);
+  }, interval);
 }
 
 watch(
@@ -455,7 +544,7 @@ function renderResumeUploadButton(row: Api.KnowledgeBase.UploadTask) {
   if (row.status === UploadStatus.Break) {
     if (row.file)
       return (
-        <NButton type="primary" size="small" ghost onClick={() => resumeUpload(row)}>
+        <NButton type="primary" size="small" quaternary onClick={() => resumeUpload(row)}>
           续传
         </NButton>
       );
@@ -467,7 +556,7 @@ function renderResumeUploadButton(row: Api.KnowledgeBase.UploadTask) {
         onBeforeUpload={options => onBeforeUpload(options, row)}
         class="w-fit"
       >
-        <NButton type="primary" size="small" ghost>
+        <NButton type="primary" size="small" quaternary>
           续传
         </NButton>
       </NUpload>
@@ -511,8 +600,8 @@ async function onBeforeUpload(
 </script>
 
 <template>
-  <div class="min-h-500px flex-col-stretch gap-16px overflow-hidden lt-sm:overflow-auto">
-    <NCard title="文件列表" :bordered="false" size="small" class="sm:flex-1-hidden card-wrapper">
+  <div class="workspace-page min-h-500px flex-col-stretch gap-16px overflow-hidden lt-sm:overflow-auto">
+    <NCard title="文件列表" :bordered="false" size="small" class="page-section sm:flex-1-hidden">
       <template #header-extra>
         <TableHeaderOperation v-model:columns="columnChecks" :loading="loading" @add="handleUpload" @refresh="getList">
           <template #prefix>
@@ -526,7 +615,7 @@ async function onBeforeUpload(
         </TableHeaderOperation>
       </template>
       <NDataTable
-        striped
+        :bordered="false"
         :columns="columns"
         :data="tableTasks"
         size="small"
@@ -539,7 +628,7 @@ async function onBeforeUpload(
         class="sm:h-full"
       />
     </NCard>
-    <UploadDialog v-model:visible="uploadVisible" />
+    <UploadDialog v-model:visible="uploadVisible" :replacement="replacement" />
     <SearchDialog v-model:visible="searchVisible" />
 
     <!-- 文件预览弹窗 -->

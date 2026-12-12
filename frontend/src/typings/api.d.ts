@@ -43,6 +43,9 @@ declare namespace Api {
       role: 'USER' | 'ADMIN';
       orgTags: string[];
       primaryOrg: string;
+      inviteEligible?: boolean;
+      inviteClaimed?: boolean;
+      requiresRecharge?: boolean;
     }
   }
 
@@ -77,7 +80,7 @@ declare namespace Api {
 
     type List = Common.PaginatingQueryRecord<Item>;
 
-    type Details = Pick<Item, 'tagId' | 'name' | 'description'>;
+    type Details = Pick<Item, 'tagId' | 'name' | 'description' | 'uploadMaxSizeBytes' | 'uploadMaxSizeMb'>;
     type Mine = {
       orgTags: string[];
       primaryOrg: string;
@@ -340,6 +343,7 @@ declare namespace Api {
     }
 
     interface Form {
+      replacesMd5?: string;
       orgTag: string | null;
       orgTagName: string | null;
       uploadMaxSizeBytes?: number | null;
@@ -349,6 +353,8 @@ declare namespace Api {
     }
 
     interface UploadTask {
+      replacesMd5?: string;
+      reusedEmbeddingChunks?: number;
       id?: number;
       file: File;
       chunk: Blob | null;
@@ -392,20 +398,50 @@ declare namespace Api {
   }
 
   namespace Chat {
+    interface Attachment {
+      id: string;
+      fileName: string;
+      size: number;
+      purpose: string;
+      expiresAt: string;
+    }
     type GenerationStatus = 'STREAMING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
     interface ReferenceEvidence {
+      evidenceType?: 'TEXT' | 'TABLE' | 'VISUAL_DESCRIPTION' | null;
+      visualUrl?: string | null;
+      url?: string | null;
+      fetchedAt?: string | null;
       fileMd5: string;
       fileName: string;
       pageNumber?: number | null;
       anchorText?: string | null;
-      retrievalMode?: 'HYBRID' | 'TEXT_ONLY' | null;
+      /**
+       * HYBRID：双路召回 + rerank；BM25_ONLY / KNN_ONLY：一路召回失败、只用另一路； 带 _RRF 后缀：rerank 不可用时按 RRF
+       * 排序兜底；TEXT_ONLY：双路召回都失败时的纯文本降级
+       */
+      retrievalMode?:
+        | 'WEB'
+        | 'HYBRID'
+        | 'HYBRID_RRF'
+        | 'BM25_ONLY'
+        | 'BM25_ONLY_RRF'
+        | 'KNN_ONLY'
+        | 'KNN_ONLY_RRF'
+        | 'TEXT_ONLY'
+        | null;
       retrievalLabel?: string | null;
       retrievalQuery?: string | null;
       matchedChunkText?: string | null;
       evidenceSnippet?: string | null;
+      /** 换算到 0 到 1 的得分，不同召回方式之间可比 */
       score?: number | null;
+      /** 换算前的原始分（rerank / RRF / BM25），配合 retrievalMode 排查 */
+      rawScore?: number | null;
       chunkId?: number | null;
+      /** 引用事后校验结论，未开启校验时为空；SUSPICIOUS 表示片段无法支撑引用它的句子 */
+      citationStatus?: 'SUPPORTED' | 'SUSPICIOUS' | null;
+      citationReason?: string | null;
     }
 
     interface Input {

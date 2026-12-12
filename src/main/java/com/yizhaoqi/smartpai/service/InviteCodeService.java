@@ -30,6 +30,33 @@ public class InviteCodeService {
     private final UserRepository userRepository;
     private final SecureRandom secureRandom = new SecureRandom();
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.config.AppAuthProperties authProperties;
+
+    /** 用户行锁与邀请码行锁在同一事务内，名额与权益同时提交。 */
+    @Transactional
+    public Map<String, Object> redeem(String username, String code) {
+        User found = userRepository.findByUsername(username)
+                .orElseThrow(() -> new CustomException("用户不存在", HttpStatus.NOT_FOUND));
+        User user = userRepository.lockForAccounting(found.getId()).orElseThrow();
+        if (user.getWechatOpenId() == null || user.getInviteClaimedAt() != null) {
+            throw new CustomException("该账号已领取过注册或邀请福利", HttpStatus.CONFLICT);
+        }
+        long llm = authProperties.getInviteBenefit().getLlmTokens();
+        long embedding = authProperties.getInviteBenefit().getEmbeddingTokens();
+        if (llm < 0 || embedding < 0 || (llm == 0 && embedding == 0)) {
+            throw new CustomException("邀请福利暂不可领取", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        consume(code, username);
+        InviteCode invite = inviteCodeRepository.findByCode(normalizeCode(code)).orElseThrow();
+        user.setRedeemedInviteCodeId(invite.getId());
+        user.setInviteClaimedAt(LocalDateTime.now());
+        user.setInviteLlmTokens(llm);
+        user.setInviteEmbeddingTokens(embedding);
+        userRepository.save(user);
+        return Map.of("llmTokens", llm, "embeddingTokens", embedding);
+    }
+
     public InviteCodeService(InviteCodeRepository inviteCodeRepository, UserRepository userRepository) {
         this.inviteCodeRepository = inviteCodeRepository;
         this.userRepository = userRepository;

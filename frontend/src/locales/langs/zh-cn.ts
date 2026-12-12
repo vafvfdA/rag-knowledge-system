@@ -193,6 +193,7 @@ const local: App.I18n.Schema = {
         loginSuccess: '登录成功',
         welcomeBack: '欢迎回来，{userName} ！'
       },
+      wechatLogin: { title: '微信扫码登录' },
       pwdLogin: {
         title: '密码登录',
         rememberMe: '记住用户名和密码',

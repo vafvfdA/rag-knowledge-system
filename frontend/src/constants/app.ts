@@ -13,6 +13,7 @@ export const themeSchemaRecord: Record<UnionKey.ThemeScheme, App.I18n.I18nKey> =
 export const themeSchemaOptions = transformRecordToOption(themeSchemaRecord);
 
 export const loginModuleRecord: Record<UnionKey.LoginModule, App.I18n.I18nKey> = {
+  'wechat-login': 'page.login.wechatLogin.title',
   'pwd-login': 'page.login.pwdLogin.title',
   'code-login': 'page.login.codeLogin.title',
   register: 'page.login.register.title',

@@ -432,6 +432,7 @@ declare namespace App {
             loginSuccess: string;
             welcomeBack: string;
           };
+          wechatLogin: { title: string };
           pwdLogin: {
             title: string;
             rememberMe: string;

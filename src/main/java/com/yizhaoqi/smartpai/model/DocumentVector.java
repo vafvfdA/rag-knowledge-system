@@ -11,16 +11,22 @@ import java.sql.Blob;
  */
 @Data
 @Entity
-@Table(name = "document_vectors")
+@Table(
+        name = "document_vectors",
+        // 同一文件可以被多个用户各自上传，分块按上传者隔离：每个用户的同一分块只能有一行。
+        // Kafka 重复投递时即使清理遗漏，也会在插入时失败而不是悄悄重复
+        uniqueConstraints = @UniqueConstraint(name = "uk_document_vectors_md5_user_chunk",
+                columnNames = {"file_md5", "user_id", "chunk_id"})
+)
 public class DocumentVector {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long vectorId;
 
-    @Column(nullable = false, length = 32)
+    @Column(name = "file_md5", nullable = false, length = 32)
     private String fileMd5;
 
-    @Column(nullable = false)
+    @Column(name = "chunk_id", nullable = false)
     private Integer chunkId;
 
     @Lob
@@ -31,6 +37,22 @@ public class DocumentVector {
 
     @Column(name = "anchor_text", length = 512)
     private String anchorText;
+
+    @Column(length = 32)
+    private String evidenceType;
+
+    @Column(length = 1024)
+    private String visualObjectKey;
+
+    @Column(length = 128)
+    private String parseVersion;
+
+    /**
+     * 上下文检索（Contextual Retrieval）为该分块生成的一两句上下文说明，只参与 embedding 和 BM25，
+     * 不作为原文展示或引用。为空表示未开启、尚未生成或生成失败（按原文入索引）。
+     */
+    @Column(name = "chunk_context", columnDefinition = "TEXT")
+    private String chunkContext;
 
     @Column(length = 32)
     private String modelVersion;

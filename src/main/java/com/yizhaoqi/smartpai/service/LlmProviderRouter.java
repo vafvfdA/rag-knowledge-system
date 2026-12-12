@@ -3,25 +3,36 @@ package com.yizhaoqi.smartpai.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yizhaoqi.smartpai.client.resilience.ModelCallGuard;
+import com.yizhaoqi.smartpai.client.resilience.ModelCallPriority;
+import com.yizhaoqi.smartpai.client.resilience.ModelWebClientFactory;
 import com.yizhaoqi.smartpai.config.AiProperties;
+import com.yizhaoqi.smartpai.config.ModelCallProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 @Service
 public class LlmProviderRouter {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.client.DeepSeekAppsClient appsClient;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yizhaoqi.smartpai.config.DeepSeekAppsProperties appsProperties;
 
     private static final Logger logger = LoggerFactory.getLogger(LlmProviderRouter.class);
     private static final int REACT_HISTORY_MAX_MESSAGES = 6;
@@ -33,17 +44,26 @@ public class LlmProviderRouter {
     private final UsageQuotaService usageQuotaService;
     private final ModelProviderConfigService modelProviderConfigService;
     private final ObjectMapper objectMapper;
+    private final ModelWebClientFactory webClientFactory;
+    private final ModelCallGuard modelCallGuard;
+    private final ModelCallProperties modelCallProperties;
 
     public LlmProviderRouter(AiProperties aiProperties,
                              RateLimitService rateLimitService,
                              UsageQuotaService usageQuotaService,
                              ModelProviderConfigService modelProviderConfigService,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper,
+                             ModelWebClientFactory webClientFactory,
+                             ModelCallGuard modelCallGuard,
+                             ModelCallProperties modelCallProperties) {
         this.aiProperties = aiProperties;
         this.rateLimitService = rateLimitService;
         this.usageQuotaService = usageQuotaService;
         this.modelProviderConfigService = modelProviderConfigService;
         this.objectMapper = objectMapper;
+        this.webClientFactory = webClientFactory;
+        this.modelCallGuard = modelCallGuard;
+        this.modelCallProperties = modelCallProperties;
     }
 
     public StreamHandle streamResponse(String requesterId,
@@ -54,8 +74,8 @@ public class LlmProviderRouter {
                                        Consumer<Throwable> onError,
                                        Consumer<StreamCompletion> onComplete) {
 
-        ModelProviderConfigService.ActiveProviderView provider = modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
-        Map<String, Object> request = buildRequest(provider.model(), userMessage, context, history);
+        List<ModelProviderConfigService.ActiveProviderView> chain = providerChain();
+        Map<String, Object> request = buildRequest(chain.get(0).model(), userMessage, context, history);
         @SuppressWarnings("unchecked")
         List<Map<String, String>> messages = (List<Map<String, String>>) request.get("messages");
         int estimatedPromptTokens = usageQuotaService.estimateChatTokens(messages);
@@ -65,15 +85,12 @@ public class LlmProviderRouter {
         UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
                 requesterId, estimatedPromptTokens, maxCompletionTokens);
         StreamUsageTracker usageTracker = new StreamUsageTracker(reservation, estimatedPromptTokens);
+        AtomicReference<ModelProviderConfigService.ActiveProviderView> usedProvider = new AtomicReference<>(chain.get(0));
 
         try {
-            Disposable subscription = buildClient(provider)
-                    .post()
-                    .uri("/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(request)
-                    .retrieve()
-                    .bodyToFlux(String.class)
+            Disposable subscription = withFailover(chain, 0, ModelCallPriority.ONLINE, streamTimeout(),
+                    new AtomicBoolean(false), usedProvider,
+                    provider -> streamChatCompletions(provider, request))
                     .subscribe(
                             chunk -> processChunk(chunk, usageTracker, onChunk),
                             error -> {
@@ -83,8 +100,8 @@ public class LlmProviderRouter {
                             () -> {
                                 settleUsage(usageTracker);
                                 logger.info("LLM 流式响应完成: provider={}, model={}, finishReason={}, promptTokens={}, completionTokens={}, responseChars={}",
-                                        provider.provider(),
-                                        provider.model(),
+                                        usedProvider.get().provider(),
+                                        usedProvider.get().model(),
                                         usageTracker.finishReason == null ? "unknown" : usageTracker.finishReason,
                                         usageTracker.promptTokens,
                                         usageTracker.completionTokens,
@@ -104,6 +121,18 @@ public class LlmProviderRouter {
             usageQuotaService.abortReservation(reservation);
             throw exception;
         }
+    }
+
+    /**
+     * 单轮 RAG 问答消息：与 streamResponse 相同的 system 规则 + 检索片段块（ai.prompt.ref-start / ref-end），不带历史。
+     * 配合 {@link #completeReActTurn} 且不传工具，即为非流式的"检索后直接回答"调用（离线评测使用）。
+     */
+    public List<Map<String, Object>> buildRagMessages(String userMessage, String context) {
+        List<Map<String, Object>> messages = new ArrayList<>();
+        for (Map<String, String> message : buildMessages(userMessage, context, List.of())) {
+            messages.add(new LinkedHashMap<>(message));
+        }
+        return messages;
     }
 
     public List<Map<String, Object>> buildReActMessages(String userMessage,
@@ -136,6 +165,7 @@ public class LlmProviderRouter {
                 .append("- 用户在本轮明确表示「不要查知识库 / 直接回答」。\n\n")
                 .append("回答与异常处理：\n")
                 .append("- 只要 search_knowledge 返回了片段，必须基于片段作答并按来源编号标注，禁止回答「知识库暂无相关信息」。\n")
+                .append("- 片段只覆盖了问题的一部分时，只回答片段能支撑的内容；片段没有覆盖的部分明确告诉用户「资料中没有相关说明」，不要为缺乏依据的句子硬凑来源编号。\n")
                 .append("- 只有工具明确返回零片段时，才说明暂无相关材料并提示用户补充线索。\n")
                 .append("- 工具失败时根据错误信息决定下一步（重试 / 换 query / 继续推理），不要直接中断。\n")
                 .append("- 如需记录反馈或查看知识库统计，通过 tool_calls 调用对应工具。\n")
@@ -176,28 +206,44 @@ public class LlmProviderRouter {
                                        List<Map<String, Object>> messages,
                                        List<AgentToolRegistry.AgentTool> tools,
                                        int maxCompletionTokens) {
-        ModelProviderConfigService.ActiveProviderView provider =
-                modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
-        Map<String, Object> request = buildReActRequest(provider.model(), messages, tools, maxCompletionTokens, false);
+        return completeReActTurn(requesterId, messages, tools, maxCompletionTokens, ModelCallPriority.ONLINE);
+    }
+
+    /**
+     * @param priority 后台任务（上下文生成、冲突确认、离线评测）传 BACKGROUND，QPS 紧张时让位给在线问答
+     */
+    public ReActTurn completeReActTurn(String requesterId,
+                                       List<Map<String, Object>> messages,
+                                       List<AgentToolRegistry.AgentTool> tools,
+                                       int maxCompletionTokens,
+                                       ModelCallPriority priority) {
+        List<ModelProviderConfigService.ActiveProviderView> chain = providerChain();
+        Map<String, Object> request = buildReActRequest(chain.get(0).model(), messages, tools, maxCompletionTokens, false);
 
         int estimatedPromptTokens = estimateObjectMessagesTokens(messages)
                 + (tools == null || tools.isEmpty() ? 0 : estimateToolsTokens(tools));
         UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
                 requesterId, estimatedPromptTokens, maxCompletionTokens);
 
+        AtomicReference<ModelProviderConfigService.ActiveProviderView> usedProvider = new AtomicReference<>(chain.get(0));
         try {
-            String responseBody = buildClient(provider)
-                    .post()
-                    .uri("/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(request)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block(Duration.ofSeconds(90));
+            String responseBody = withFailover(chain, 0, priority,
+                    Duration.ofSeconds(Math.max(modelCallProperties.getTimeout().getLlmBlockingSeconds(), 1L)),
+                    new AtomicBoolean(false), usedProvider,
+                    provider -> webClientFactory.clientFor(ModelProviderConfigService.SCOPE_LLM, provider)
+                            .post()
+                            .uri("/chat/completions")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .bodyValue(withModel(request, provider))
+                            .retrieve()
+                            .bodyToMono(String.class)
+                            .flux())
+                    .next()
+                    .block();
             ReActTurn turn = parseReActTurn(responseBody, estimatedPromptTokens);
             usageQuotaService.settleReservation(reservation, turn.promptTokens() + turn.completionTokens());
             logger.info("ReAct 回合完成: provider={}, model={}, finishReason={}, toolCalls={}, contentChars={}",
-                    provider.provider(), provider.model(), turn.finishReason(), turn.toolCalls().size(), turn.content().length());
+                    usedProvider.get().provider(), usedProvider.get().model(), turn.finishReason(), turn.toolCalls().size(), turn.content().length());
             return turn;
         } catch (Exception exception) {
             usageQuotaService.abortReservation(reservation);
@@ -212,25 +258,34 @@ public class LlmProviderRouter {
                                         Consumer<String> onChunk,
                                         Consumer<Throwable> onError,
                                         Consumer<ReActTurn> onComplete) {
-        ModelProviderConfigService.ActiveProviderView provider =
-                modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM);
-        Map<String, Object> request = buildReActRequest(provider.model(), messages, tools, maxCompletionTokens, true);
+        return streamAppReActTurn(requesterId, messages, tools, maxCompletionTokens, onChunk, onError, onComplete, false);
+    }
+
+    public StreamHandle streamAppReActTurn(String requesterId,
+                                        List<Map<String, Object>> messages,
+                                        List<AgentToolRegistry.AgentTool> tools,
+                                        int maxCompletionTokens,
+                                        Consumer<String> onChunk,
+                                        Consumer<Throwable> onError,
+                                        Consumer<ReActTurn> onComplete,
+                                        boolean useApps) {
+        List<ModelProviderConfigService.ActiveProviderView> chain = useApps ? List.of(appsClient.provider()) : providerChain();
+        Map<String, Object> request = buildReActRequest(chain.get(0).model(), messages, tools, maxCompletionTokens, true);
+        boolean safety = useApps && appsProperties.isSafetyEnabled();
+        if (safety) request.put("safety_check", Map.of("level", "high"));
         int estimatedPromptTokens = estimateObjectMessagesTokens(messages)
                 + (tools == null || tools.isEmpty() ? 0 : estimateToolsTokens(tools));
         UsageQuotaService.TokenReservationBundle reservation = rateLimitService.reserveLlmUsage(
                 requesterId, estimatedPromptTokens, Math.max(maxCompletionTokens, 1));
         ReActStreamAccumulator accumulator = new ReActStreamAccumulator(reservation, estimatedPromptTokens);
+        AtomicReference<ModelProviderConfigService.ActiveProviderView> usedProvider = new AtomicReference<>(chain.get(0));
 
         try {
-            Disposable subscription = buildClient(provider)
-                    .post()
-                    .uri("/chat/completions")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(request)
-                    .retrieve()
-                    .bodyToFlux(String.class)
+            Disposable subscription = withFailover(chain, 0, ModelCallPriority.ONLINE, streamTimeout(),
+                    new AtomicBoolean(false), usedProvider,
+                    provider -> streamChatCompletions(provider, request))
                     .subscribe(
-                            chunk -> processReActStreamChunk(chunk, accumulator, onChunk),
+                            chunk -> processReActStreamChunk(chunk, accumulator, safety ? ignored -> { } : onChunk),
                             error -> {
                                 logProviderError("ReAct 流式回合调用失败", error);
                                 settleReActStreamUsage(accumulator);
@@ -239,12 +294,18 @@ public class LlmProviderRouter {
                             () -> {
                                 settleReActStreamUsage(accumulator);
                                 ReActTurn turn = accumulator.toTurn();
+                                if (safety && !java.util.Set.of("stop", "length", "tool_calls", "content_filter").contains(turn.finishReason())) {
+                                    onError.accept(new IllegalStateException("安全审核结果不完整，请重试"));
+                                    return;
+                                }
                                 logger.info("ReAct 流式回合完成: provider={}, model={}, finishReason={}, toolCalls={}, contentChars={}",
-                                        provider.provider(),
-                                        provider.model(),
+                                        usedProvider.get().provider(),
+                                        usedProvider.get().model(),
                                         turn.finishReason(),
                                         turn.toolCalls().size(),
                                         turn.content().length());
+                                // 审核通过前不向浏览器/Redis 写入回答，避免拒答或断线留下未审核内容。
+                                if (safety && !"content_filter".equals(turn.finishReason()) && !turn.content().isEmpty()) onChunk.accept(turn.content());
                                 onComplete.accept(turn);
                             }
                     );
@@ -255,13 +316,86 @@ public class LlmProviderRouter {
         }
     }
 
-    private WebClient buildClient(ModelProviderConfigService.ActiveProviderView provider) {
-        WebClient.Builder builder = WebClient.builder()
-                .baseUrl(ModelProviderConfigService.normalizeOpenAiCompatibleBaseUrl(provider.apiBaseUrl()));
-        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
-            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + provider.apiKey());
+    /**
+     * 激活供应商在前、备用供应商在后；关闭切换时只有激活供应商
+     */
+    /**
+     * 调用链上的首选供应商，格式 provider/model
+     */
+    public String primaryProviderDescription() {
+        ModelProviderConfigService.ActiveProviderView primary = providerChain().get(0);
+        return primary.provider() + "/" + primary.model();
+    }
+
+    private List<ModelProviderConfigService.ActiveProviderView> providerChain() {
+        ModelCallProperties.Failover failover = modelCallProperties.getFailover();
+        if (!failover.isLlmEnabled()) {
+            return List.of(modelProviderConfigService.getActiveProvider(ModelProviderConfigService.SCOPE_LLM));
         }
-        return builder.build();
+        return modelProviderConfigService.getLlmFailoverChain(failover.getLlmBackupProviders());
+    }
+
+    /**
+     * 按调用链依次尝试：当前供应商熔断打开、舱壁已满、限流排队超时或重试耗尽，且还没有收到任何内容时，切到下一个供应商。
+     * 已经开始输出后失败直接把错误交给调用方，避免同一回答拼接两个模型的内容
+     */
+    private <T> Flux<T> withFailover(List<ModelProviderConfigService.ActiveProviderView> chain,
+                                     int index,
+                                     ModelCallPriority priority,
+                                     Duration attemptTimeout,
+                                     AtomicBoolean contentReceived,
+                                     AtomicReference<ModelProviderConfigService.ActiveProviderView> usedProvider,
+                                     Function<ModelProviderConfigService.ActiveProviderView, Flux<T>> call) {
+        ModelProviderConfigService.ActiveProviderView provider = chain.get(index);
+        Flux<T> guarded = modelCallGuard.guardFlux(ModelProviderConfigService.SCOPE_LLM, provider.provider(), priority,
+                attemptTimeout,
+                () -> {
+                    usedProvider.set(provider);
+                    return call.apply(provider);
+                },
+                contentReceived);
+        if (index + 1 >= chain.size()) {
+            return guarded;
+        }
+        return guarded.onErrorResume(error -> !contentReceived.get(), error -> {
+            ModelProviderConfigService.ActiveProviderView next = chain.get(index + 1);
+            logger.warn("LLM 供应商调用失败，切换到备用供应商: from={}, to={}, error={}",
+                    provider.provider(), next.provider(), error.toString());
+            return withFailover(chain, index + 1, priority, attemptTimeout, contentReceived, usedProvider, call);
+        });
+    }
+
+    private Flux<String> streamChatCompletions(ModelProviderConfigService.ActiveProviderView provider, Map<String, Object> request) {
+        return webClientFactory.clientFor(ModelProviderConfigService.SCOPE_LLM, provider)
+                .post()
+                .uri("/chat/completions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(withModel(request, provider))
+                .retrieve()
+                .bodyToFlux(String.class)
+                .onErrorResume(WebClientResponseException.class, error -> {
+                    if (request.containsKey("safety_check") && error.getStatusCode().value() == 400
+                            && error.getResponseBodyAsString().contains("Content Exists Risk")) {
+                        return Flux.just("{\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}");
+                    }
+                    return Flux.error(error);
+                });
+    }
+
+    /**
+     * 请求体按实际调用的供应商替换模型名，切到备用供应商时用它自己的模型
+     */
+    private Map<String, Object> withModel(Map<String, Object> request, ModelProviderConfigService.ActiveProviderView provider) {
+        if (provider.model() == null || provider.model().equals(request.get("model"))) {
+            return request;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(request);
+        copy.put("model", provider.model());
+        return copy;
+    }
+
+    private Duration streamTimeout() {
+        return Duration.ofSeconds(Math.max(modelCallProperties.getTimeout().getLlmStreamSeconds(), 1L));
     }
 
     private void logProviderError(String message, Throwable error) {
@@ -408,7 +542,13 @@ public class LlmProviderRouter {
         for (Map<String, Object> message : messages) {
             tokens += 8;
             tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("role", "")));
-            tokens += usageQuotaService.estimateTextTokens(String.valueOf(message.getOrDefault("content", "")));
+            Object content = message.getOrDefault("content", "");
+            if (content instanceof List<?> blocks) {
+                for (Object block : blocks) {
+                    if (block instanceof Map<?, ?> map && "image_url".equals(map.get("type"))) tokens += 1024;
+                    else tokens += usageQuotaService.estimateTextTokens(String.valueOf(block));
+                }
+            } else tokens += usageQuotaService.estimateTextTokens(String.valueOf(content));
             Object reasoningContent = message.get("reasoning_content");
             if (reasoningContent != null) {
                 tokens += usageQuotaService.estimateTextTokens(String.valueOf(reasoningContent));

@@ -145,9 +145,9 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
     private boolean isBootstrapDocumentReady(String fileMd5, String fileName, String ownerUserId) {
         Optional<FileUpload> existingFile = fileUploadRepository.findFirstByFileMd5AndUserIdOrderByCreatedAtDesc(fileMd5, ownerUserId);
         long fileRecordCount = fileUploadRepository.countByFileMd5AndUserId(fileMd5, ownerUserId);
-        long vectorCount = documentVectorRepository.countByFileMd5(fileMd5);
-        long pageAwareVectorCount = documentVectorRepository.countByFileMd5AndPageNumberIsNotNull(fileMd5);
-        long esCount = elasticsearchService.countByFileMd5(fileMd5);
+        long vectorCount = documentVectorRepository.countByFileMd5AndUserId(fileMd5, ownerUserId);
+        long pageAwareVectorCount = documentVectorRepository.countByFileMd5AndUserIdAndPageNumberIsNotNull(fileMd5, ownerUserId);
+        long esCount = elasticsearchService.countByFileMd5AndUserId(fileMd5, ownerUserId);
 
         if (existingFile.isEmpty()) {
             return false;
@@ -238,13 +238,13 @@ public class BootstrapKnowledgeInitializer implements CommandLineRunner {
         }
 
         try {
-            elasticsearchService.deleteByFileMd5(fileMd5);
+            elasticsearchService.deleteByFileMd5AndUserId(fileMd5, ownerUserId);
         } catch (Exception e) {
             logger.warn("清理启动知识库 ES 数据失败: fileMd5={}, error={}", fileMd5, e.getMessage());
         }
 
         try {
-            documentVectorRepository.deleteByFileMd5(fileMd5);
+            documentVectorRepository.deleteByFileMd5AndUserId(fileMd5, ownerUserId);
         } catch (Exception e) {
             logger.warn("清理启动知识库分块数据失败: fileMd5={}, error={}", fileMd5, e.getMessage());
         }

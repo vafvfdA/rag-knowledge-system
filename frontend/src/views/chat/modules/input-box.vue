@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import ChatCapabilities from './chat-capabilities.vue';
+const webEnabled = ref(false);
+const attachmentIds = ref<string[]>([]);
+const uploadingAttachment = ref(false);
 const chatStore = useChatStore();
+const { routerPushByKey } = useRouterPush();
 const { connectionStatus, input, isRateLimited, list, rateLimitRemainingSeconds, wsData } = storeToRefs(chatStore);
 
 function buildWsErrorMessage(data: Record<string, any>) {
+  const balanceMessage = String(data.message || data.error || '');
+  if (balanceMessage.includes('余额不足')) return '余额不足，请充值后继续使用';
   if (data.code === 429) {
     const retryAfterSeconds = Number(data.retryAfterSeconds || 0);
     const baseMessage = data.message || '聊天请求过于频繁';
@@ -29,6 +36,7 @@ const latestMessage = computed(() => {
   return list.value[list.value.length - 1] ?? {};
 });
 
+const preparingSession = ref(false);
 let generationStatusTimer: number | null = null;
 let lastStreamContentLength = 0;
 let lastStreamContentChangedAt = 0;
@@ -40,6 +48,7 @@ const isSending = computed(() => {
 });
 
 const sendDisabled = computed(() => {
+  if (preparingSession.value || uploadingAttachment.value) return true;
   if (isSending.value) {
     return false;
   }
@@ -69,7 +78,8 @@ const cooldownText = computed(() => {
   return `${rateLimitRemainingSeconds} 秒后可重新发送`;
 });
 
-function findAssistantMessage(generationId?: string) {
+function findAssistantMessage(generationId?: string, payloadConversationId?: string, allowUnbound = false) {
+  if (payloadConversationId && payloadConversationId !== chatStore.conversationId) return null;
   if (generationId) {
     for (let i = list.value.length - 1; i >= 0; i -= 1) {
       const item = list.value[i];
@@ -80,7 +90,11 @@ function findAssistantMessage(generationId?: string) {
   }
 
   const latest = list.value[list.value.length - 1];
-  if (latest?.role === 'assistant') {
+  if (
+    latest?.role === 'assistant' &&
+    ['pending', 'loading'].includes(latest.status || '') &&
+    (!generationId || (allowUnbound && !latest.generationId))
+  ) {
     return latest;
   }
 
@@ -93,9 +107,14 @@ function handleStartPayload(assistant: Api.Chat.Message, payload: Record<string,
   if (!assistant.timestamp && payload.timestamp) {
     assistant.timestamp = new Date(payload.timestamp).toISOString();
   }
+  // 重复提交同一问题时后端复用进行中的回答，start 里带上已经生成的内容
+  if (payload.resumed && typeof payload.content === 'string' && payload.content.length > assistant.content.length) {
+    assistant.content = payload.content;
+    assistant.status = 'loading';
+  }
 }
 
-function handleCompletionPayload(assistant: Api.Chat.Message, payload: Record<string, any>) {
+async function handleCompletionPayload(assistant: Api.Chat.Message, payload: Record<string, any>) {
   if (payload.status === 'finished' && assistant.status !== 'error') {
     assistant.status = 'finished';
   } else if (payload.status === 'failed') {
@@ -107,6 +126,13 @@ function handleCompletionPayload(assistant: Api.Chat.Message, payload: Record<st
   }
   markExecutingToolsAsSuccess(assistant);
   stopGenerationStatusMonitor();
+  // Reconcile any chunks missed while reconnecting with the final server snapshot.
+  if (assistant.generationId && payload.status === 'finished') {
+    const snapshot = await chatStore.fetchGenerationSnapshot(assistant.generationId);
+    if (snapshot && snapshot.status !== 'STREAMING' && list.value.includes(assistant)) {
+      chatStore.upsertGenerationSnapshot(snapshot);
+    }
+  }
 }
 
 function handleStopPayload(assistant: Api.Chat.Message) {
@@ -128,7 +154,17 @@ function handleErrorPayload(assistant: Api.Chat.Message, payload: Record<string,
   markExecutingToolsAsFailed(assistant);
   stopGenerationStatusMonitor();
 
-  if (Number(payload.code) === 429) {
+  if (message.includes('余额不足')) {
+    window.$dialog?.warning({
+      title: '余额不足',
+      content: '充值后即可继续使用；有邀请码可在账号菜单领取福利。',
+      positiveText: '去充值',
+      negativeText: '稍后再说',
+      onPositiveClick: () => {
+        routerPushByKey('recharge');
+      }
+    });
+  } else if (Number(payload.code) === 429) {
     window.$message?.warning(message);
   } else {
     window.$message?.error(message);
@@ -149,22 +185,20 @@ function stopGenerationStatusMonitor() {
   }
 }
 
+function isCurrentPending(assistant: Api.Chat.Message) {
+  return list.value.includes(assistant) && ['pending', 'loading'].includes(assistant.status || '');
+}
+
 function startGenerationStatusMonitor() {
   stopGenerationStatusMonitor();
-  const startedAt = Date.now();
-  lastStreamContentLength = 0;
-  lastStreamContentChangedAt = startedAt;
+  const assistant = latestMessage.value;
+  const targetConversationId = chatStore.conversationId;
+  const question = list.value[list.value.length - 2]?.content;
+  lastStreamContentLength = assistant.content?.length || 0;
+  lastStreamContentChangedAt = Date.now();
+  let checking = false;
   generationStatusTimer = window.setInterval(async () => {
-    const assistant = findAssistantMessage(latestMessage.value?.generationId);
-    if (!assistant || assistant.role !== 'assistant') {
-      stopGenerationStatusMonitor();
-      return;
-    }
-    if (!['pending', 'loading'].includes(assistant.status || '')) {
-      stopGenerationStatusMonitor();
-      return;
-    }
-    if (Date.now() - startedAt > 130_000) {
+    if (!isCurrentPending(assistant)) {
       stopGenerationStatusMonitor();
       return;
     }
@@ -173,21 +207,38 @@ function startGenerationStatusMonitor() {
       lastStreamContentChangedAt = Date.now();
       return;
     }
-    if (Date.now() - lastStreamContentChangedAt < 8000) {
-      return;
-    }
+    if (checking || Date.now() - lastStreamContentChangedAt < 8000) return;
 
-    const snapshot = await chatStore.fetchGenerationSnapshot(assistant.generationId || '');
-    if (!snapshot || snapshot.status === 'STREAMING') {
-      return;
+    checking = true;
+    try {
+      const snapshot = assistant.generationId
+        ? await chatStore.fetchGenerationSnapshot(assistant.generationId)
+        : await chatStore.fetchActiveGenerationSnapshot();
+      if (!isCurrentPending(assistant) || chatStore.conversationId !== targetConversationId) return;
+      if (snapshot && snapshot.conversationId === targetConversationId && snapshot.question === question) {
+        if (!assistant.generationId) {
+          assistant.generationId = snapshot.generationId;
+          if (snapshot.status === 'STREAMING') chatStore.resumeGeneration(snapshot.generationId);
+        }
+        // A terminal snapshot is authoritative; replacing partial streaming text could duplicate queued chunks.
+        if (snapshot.status !== 'STREAMING') {
+          chatStore.upsertGenerationSnapshot(snapshot);
+          if (assistant.status === 'error') markExecutingToolsAsFailed(assistant);
+          else markExecutingToolsAsSuccess(assistant);
+          stopGenerationStatusMonitor();
+          return;
+        }
+      }
+    } catch {
+      // A temporary snapshot failure must not stop subsequent checks.
+    } finally {
+      checking = false;
     }
-    chatStore.upsertGenerationSnapshot(snapshot);
-    const refreshedAssistant = findAssistantMessage(snapshot.generationId);
-    if (refreshedAssistant?.status === 'finished') {
-      markExecutingToolsAsSuccess(refreshedAssistant);
-      stopGenerationStatusMonitor();
-    } else if (refreshedAssistant?.status === 'error') {
-      markExecutingToolsAsFailed(refreshedAssistant);
+    if (isCurrentPending(assistant) && Date.now() - lastStreamContentChangedAt > 130_000) {
+      assistant.status = 'error';
+      assistant.content ||= '暂时无法同步回答，请刷新聊天记录查看结果。';
+      markExecutingToolsAsFailed(assistant);
+      window.$message?.warning('回答同步超时，请刷新聊天记录查看结果');
       stopGenerationStatusMonitor();
     }
   }, 2000);
@@ -270,12 +321,21 @@ watch(wsData, val => {
     return;
   }
 
-  const assistant = findAssistantMessage(payload.generationId);
+  // 知识库文档状态推送和聊天共用一条连接，聊天这边不处理
+  if (payload.type === 'document_status') return;
+
+  const assistant = findAssistantMessage(payload.generationId, payload.conversationId, payload.type === 'start');
 
   if (!assistant) return;
 
   if (payload.type === 'start') {
     handleStartPayload(assistant, payload);
+    return;
+  }
+
+  if (payload.type === 'replace') {
+    assistant.content = payload.content || '';
+    assistant.referenceMappings = {};
     return;
   }
 
@@ -305,6 +365,7 @@ watch(wsData, val => {
 });
 
 const handleSend = async () => {
+  if (sendDisabled.value) return;
   if (isRateLimited.value) {
     window.$message?.warning(`当前发送受限，${cooldownText.value}`);
     return;
@@ -329,19 +390,37 @@ const handleSend = async () => {
     return;
   }
 
+  if (!chatStore.conversationId) {
+    preparingSession.value = true;
+    try {
+      if (!(await chatStore.createNewSession())) return;
+    } finally {
+      preparingSession.value = false;
+    }
+  }
+
   list.value.push({
     content: input.value.message,
-    role: 'user'
+    role: 'user',
+    conversationId: chatStore.conversationId
   });
   list.value.push({
     content: '',
     role: 'assistant',
     status: 'pending',
+    conversationId: chatStore.conversationId,
     toolEvents: []
   });
-  chatStore.wsSend(input.value.message);
+  chatStore.wsSend(
+    JSON.stringify({
+      type: 'chat',
+      message: input.value.message,
+      conversationId: chatStore.conversationId,
+      webEnabled: webEnabled.value,
+      attachmentIds: attachmentIds.value
+    })
+  );
   input.value.message = '';
-  startGenerationStatusMonitor();
 };
 
 const inputRef = ref();
@@ -360,6 +439,7 @@ const insertNewline = () => {
 };
 
 const handShortcut = (e: KeyboardEvent) => {
+  if (e.isComposing) return;
   if (e.key === 'Enter') {
     e.preventDefault();
 
@@ -368,6 +448,15 @@ const handShortcut = (e: KeyboardEvent) => {
     } else insertNewline();
   }
 };
+
+watch(
+  () => (isSending.value ? latestMessage.value : null),
+  sending => {
+    if (sending) startGenerationStatusMonitor();
+    else stopGenerationStatusMonitor();
+  },
+  { immediate: true }
+);
 
 onUnmounted(() => {
   stopGenerationStatusMonitor();
@@ -379,29 +468,38 @@ onUnmounted(() => {
     <div
       class="pointer-events-none absolute inset-x-0 h-6 from-white/95 to-transparent bg-gradient-to-t -top-6 dark:from-[#1c1c1c]/95"
     />
-    <div
-      class="chat-input-shell mx-auto max-w-[960px] w-full flex items-end gap-2 rounded-2xl bg-white px-3.5 py-2.5 dark:bg-[#1f1f1f]"
-    >
-      <textarea
-        ref="inputRef"
-        v-model.trim="input.message"
-        placeholder="给 派聪明 发送消息，Enter 发送，Shift+Enter 换行"
-        class="max-h-32 min-h-6 w-full flex-1 resize-none border-none bg-transparent py-1 text-14px color-#333 caret-[rgb(var(--primary-color))] outline-none placeholder:text-#bbb dark:color-#e1e1e1 dark:placeholder:text-#555"
-        @keydown="handShortcut"
-      />
-      <NButton
-        :disabled="sendDisabled"
-        class="shrink-0 self-end"
-        size="small"
-        circle
-        :type="isSending ? 'warning' : 'primary'"
-        @click="handleSend"
+    <div class="chat-input-shell mx-auto max-w-[960px] w-full rounded-3xl bg-white px-4 py-3 dark:bg-[#1f1f1f]">
+      <ChatCapabilities
+        v-model:web-enabled="webEnabled"
+        v-model:attachment-ids="attachmentIds"
+        :disabled="isSending || preparingSession"
+        @busy="uploadingAttachment = $event"
       >
-        <template #icon>
-          <icon-material-symbols:stop-rounded v-if="isSending" class="text-16px" />
-          <icon-material-symbols:arrow-upward-rounded v-else class="text-16px" />
+        <textarea
+          ref="inputRef"
+          v-model.trim="input.message"
+          rows="2"
+          aria-label="消息内容"
+          placeholder="给派聪明发送消息"
+          class="text-body max-h-48 min-h-16 w-full resize-none border-none bg-transparent py-1 text-15px leading-6 caret-[rgb(var(--primary-color))] outline-none"
+          @keydown="handShortcut"
+        />
+        <template #send>
+          <NButton
+            :disabled="sendDisabled"
+            :aria-label="isSending ? '停止生成' : '发送消息'"
+            size="medium"
+            circle
+            :type="isSending ? 'warning' : 'primary'"
+            @click="handleSend"
+          >
+            <template #icon>
+              <icon-material-symbols:stop-rounded v-if="isSending" class="text-20px" />
+              <icon-material-symbols:arrow-upward-rounded v-else class="text-20px" />
+            </template>
+          </NButton>
         </template>
-      </NButton>
+      </ChatCapabilities>
     </div>
     <div class="mx-auto mt-1.5 max-w-[960px] w-full flex items-center justify-between px-1">
       <div class="flex items-center gap-2">
@@ -414,18 +512,21 @@ onUnmounted(() => {
               'bg-red-400': connectionStatus === 'CLOSED'
             }"
           />
-          <span class="text-11px color-#aaa">{{ connectionText }}</span>
+          <span class="text-muted text-11px">{{ connectionText }}</span>
         </div>
         <span v-if="isRateLimited" class="text-11px text-[rgb(var(--primary-color))]">
           {{ cooldownText }}
         </span>
       </div>
-      <span class="text-11px color-#bbb">Shift+Enter 换行</span>
+      <span class="text-muted text-11px">Shift+Enter 换行</span>
     </div>
   </div>
 </template>
 
 <style scoped>
+textarea::placeholder {
+  color: var(--app-muted);
+}
 .chat-input-shell {
   border: 1px solid rgba(15, 23, 42, 0.12);
   box-shadow:

@@ -2,6 +2,7 @@ package com.yizhaoqi.smartpai.service;
 
 import com.yizhaoqi.smartpai.model.DocumentVector;
 import com.yizhaoqi.smartpai.repository.DocumentVectorRepository;
+import com.yizhaoqi.smartpai.service.parse.ParseConcurrencyLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tika.exception.TikaException;
@@ -42,6 +43,9 @@ public class ParseService {
     @Autowired
     private UsageQuotaService usageQuotaService;
 
+    @Autowired
+    private com.yizhaoqi.smartpai.service.parse.KnowledgeDocumentParser knowledgeDocumentParser;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Value("${file.parsing.chunk-size}")
@@ -59,8 +63,9 @@ public class ParseService {
     @Value("${file.parsing.buffer-size:8192}")
     private int bufferSize;
     
-    @Value("${file.parsing.max-memory-threshold:0.8}")
-    private double maxMemoryThreshold;
+    // 并发解析闸门；堆内存超阈值时的背压由 FileProcessingBackpressureMonitor 暂停 Kafka 消费完成
+    @Autowired
+    private ParseConcurrencyLimiter parseConcurrencyLimiter = ParseConcurrencyLimiter.unbounded();
 
     @Value("${file.parsing.pdf.engine:liteparse}")
     private String pdfParsingEngine;
@@ -74,11 +79,11 @@ public class ParseService {
     @Value("${file.parsing.liteparse.ocr-language:chi_sim+eng}")
     private String liteParseOcrLanguage;
 
-    @Value("${aliyun.ocr.enabled:false}")
-    private boolean aliyunOcrEnabled;
+    @Value("${deepseek.apps.ocr-enabled:true}")
+    private boolean deepSeekOcrEnabled;
 
-    @Value("${aliyun.ocr.callback-token:}")
-    private String aliyunOcrCallbackToken;
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeepSeekOcrService deepSeekOcrService;
 
     @Value("${server.port:8081}")
     private int serverPort;
@@ -119,12 +124,29 @@ public class ParseService {
      */
     public void parseAndSave(String fileMd5, InputStream fileStream,
             String userId, String orgTag, boolean isPublic) throws IOException, TikaException {
+        if (knowledgeDocumentParser != null && knowledgeDocumentParser.enabled() && !"unknown".equals(userId)
+                && knowledgeDocumentParser.hasUpload(userId,fileMd5)) {
+            try (var permit = parseConcurrencyLimiter.acquire("parse:" + fileMd5)) {
+                var document = parsedDocument(fileMd5, userId, fileStream);
+                int index = 0;
+                for (var block : document.blocks()) {
+                    for (String text : splitArtifactBlock(block)) {
+                        var vector = new DocumentVector();
+                        vector.setFileMd5(fileMd5); vector.setUserId(userId); vector.setOrgTag(orgTag); vector.setPublic(isPublic);
+                        vector.setChunkId(++index); vector.setTextContent(text); vector.setPageNumber(block.page());
+                        vector.setAnchorText(buildAnchorText(text)); vector.setEvidenceType(block.kind());
+                        vector.setVisualObjectKey(block.objectKey()); vector.setParseVersion(document.version());
+                        documentVectorRepository.save(vector);
+                    }
+                }
+                return;
+            }
+        }
         logger.info("开始流式解析文件，fileMd5: {}, userId: {}, orgTag: {}, isPublic: {}",
                 fileMd5, userId, orgTag, isPublic);
         
-        checkMemoryThreshold();
-
-        try (BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
+        try (ParseConcurrencyLimiter.Permit ignored = parseConcurrencyLimiter.acquire("parse:" + fileMd5);
+             BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
             if (isPdfDocument(bufferedStream)) {
                 parsePdfAndSave(fileMd5, bufferedStream, userId, orgTag, isPublic);
                 logger.info("PDF 文件 LiteParse 页级解析和入库完成，fileMd5: {}", fileMd5);
@@ -159,9 +181,8 @@ public class ParseService {
 
     public EmbeddingEstimate estimateEmbeddingUsage(InputStream fileStream) throws IOException, TikaException {
         logger.info("开始估算文档 Embedding Token");
-        checkMemoryThreshold();
-
-        try (BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
+        try (ParseConcurrencyLimiter.Permit ignored = parseConcurrencyLimiter.acquire("estimate");
+             BufferedInputStream bufferedStream = new BufferedInputStream(fileStream, bufferSize)) {
             if (isPdfDocument(bufferedStream)) {
                 return estimatePdfEmbeddingUsage(bufferedStream);
             }
@@ -178,30 +199,30 @@ public class ParseService {
         }
     }
 
-    private void checkMemoryThreshold() {
-        Runtime runtime = Runtime.getRuntime();
-        long maxMemory = runtime.maxMemory();
-        long totalMemory = runtime.totalMemory();
-        long freeMemory = runtime.freeMemory();
-        long usedMemory = totalMemory - freeMemory;
-        
-        double memoryUsage = (double) usedMemory / maxMemory;
-        
-        if (memoryUsage > maxMemoryThreshold) {
-            logger.warn("内存使用率过高: {:.2f}%, 触发垃圾回收", memoryUsage * 100);
-            System.gc();
-            
-            // 重新检查
-            usedMemory = runtime.totalMemory() - runtime.freeMemory();
-            memoryUsage = (double) usedMemory / maxMemory;
-            
-            if (memoryUsage > maxMemoryThreshold) {
-                throw new RuntimeException("内存不足，无法处理大文件。当前使用率: " + 
-                    String.format("%.2f%%", memoryUsage * 100));
+    public EmbeddingEstimate estimateEmbeddingUsage(String fileMd5, String owner, InputStream input) throws IOException, TikaException {
+        if (knowledgeDocumentParser == null || !knowledgeDocumentParser.enabled()) return estimateEmbeddingUsage(input);
+        try (var permit = parseConcurrencyLimiter.acquire("estimate:" + fileMd5)) {
+            var document = knowledgeDocumentParser.estimate(owner, fileMd5, input, stream -> parsePdfWithLiteParse(stream).stream()
+                    .map(p -> new com.yizhaoqi.smartpai.service.parse.ParsedDocument.PageText(p.pageNumber(), p.text())).toList());
+            long tokens = 0; int count = 0;
+            for (var block : document.blocks()) {
+                var chunks = splitArtifactBlock(block); count += chunks.size();
+                tokens += usageQuotaService.estimateEmbeddingTokens(chunks);
             }
+            return new EmbeddingEstimate(tokens, count);
         }
     }
-    
+
+    private com.yizhaoqi.smartpai.service.parse.ParsedDocument parsedDocument(String md5, String owner, InputStream input) throws IOException {
+        return knowledgeDocumentParser.parse(owner, md5, input, stream -> parsePdfWithLiteParse(stream).stream()
+                .map(p -> new com.yizhaoqi.smartpai.service.parse.ParsedDocument.PageText(p.pageNumber(), p.text())).toList());
+    }
+
+    private List<String> splitArtifactBlock(com.yizhaoqi.smartpai.service.parse.ParsedDocument.Block block) {
+        // 表格已按行分块并重复表头；视觉描述须完整保留，不能混入相邻原文。
+        return "TEXT".equals(block.kind()) ? splitTextIntoChunksWithSemantics(block.text(), chunkSize) : List.of(block.text());
+    }
+
     /**
      * 内部流式内容处理器，实现了父子文档切分策略的核心逻辑。
      * Tika解析器会调用characters方法，当累积的文本达到"父块"大小时，
@@ -366,11 +387,17 @@ public class ParseService {
         Path outputPath = Files.createTempFile("paismart-liteparse-", ".json");
         Path stdoutPath = Files.createTempFile("paismart-liteparse-", ".out");
         Path stderrPath = Files.createTempFile("paismart-liteparse-", ".err");
+        String callbackToken=null;
 
         try {
             Files.copy(fileStream, inputPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
             List<String> command = buildLiteParseCommand(inputPath, outputPath);
+            int callbackIndex=command.indexOf("--ocr-server-url");
+            if(callbackIndex>=0) {
+                String query=java.net.URI.create(command.get(callbackIndex+1)).getQuery();
+                if(query!=null&&query.startsWith("token="))callbackToken=query.substring(6);
+            }
             logger.info("调用 LiteParse 解析 PDF: command={}", maskLiteParseCommand(command));
 
             Process process;
@@ -405,8 +432,10 @@ public class ParseService {
                         + ", stderr=" + stderr + ", stdout=" + stdout);
             }
 
+            if(callbackToken!=null)deepSeekOcrService.assertCallbackSucceeded(callbackToken);
             return readLiteParsePages(outputPath);
         } finally {
+            if(deepSeekOcrService!=null)deepSeekOcrService.releaseCallback(callbackToken);
             deleteQuietly(inputPath);
             deleteQuietly(outputPath);
             deleteQuietly(stdoutPath);
@@ -450,15 +479,13 @@ public class ParseService {
     }
 
     private String effectiveLiteParseOcrServerUrl() {
-        if (!aliyunOcrEnabled) {
+        if (!deepSeekOcrEnabled) {
             return "";
         }
 
         String contextPath = normalizeContextPath(serverContextPath);
         String url = "http://127.0.0.1:" + serverPort + contextPath + "/api/v1/internal/ocr/liteparse";
-        if (hasText(aliyunOcrCallbackToken)) {
-            url += "?token=" + URLEncoder.encode(aliyunOcrCallbackToken.trim(), StandardCharsets.UTF_8);
-        }
+        url += "?token=" + URLEncoder.encode(deepSeekOcrService.callbackToken(), StandardCharsets.UTF_8);
         return url;
     }
 
@@ -590,6 +617,8 @@ public class ParseService {
             String arg = command.get(i);
             if (i > 0 && "--password".equals(command.get(i - 1))) {
                 masked.add("******");
+            } else if (i > 0 && "--ocr-server-url".equals(command.get(i - 1))) {
+                masked.add(arg.replaceAll("([?&]token=)[^&]*", "$1******"));
             } else {
                 masked.add(arg);
             }

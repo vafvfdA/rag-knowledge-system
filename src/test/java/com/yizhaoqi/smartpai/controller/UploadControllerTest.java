@@ -12,7 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.springframework.kafka.core.KafkaTemplate;
+import com.yizhaoqi.smartpai.service.reliability.FileProcessingOutboxService;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -31,7 +31,7 @@ class UploadControllerTest {
     private UploadService uploadService;
 
     @Mock
-    private KafkaTemplate<String, Object> kafkaTemplate;
+    private FileProcessingOutboxService fileProcessingOutboxService;
 
     @Mock
     private KafkaConfig kafkaConfig;
@@ -53,12 +53,13 @@ class UploadControllerTest {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
-        uploadController = new UploadController(uploadService, kafkaTemplate);
+        uploadController = new UploadController(uploadService);
         ReflectionTestUtils.setField(uploadController, "kafkaConfig", kafkaConfig);
         ReflectionTestUtils.setField(uploadController, "userService", userService);
         ReflectionTestUtils.setField(uploadController, "fileUploadRepository", fileUploadRepository);
         ReflectionTestUtils.setField(uploadController, "fileTypeValidationService", fileTypeValidationService);
         ReflectionTestUtils.setField(uploadController, "parseService", parseService);
+        ReflectionTestUtils.setField(uploadController, "fileProcessingOutboxService", fileProcessingOutboxService);
         when(fileTypeValidationService.getSupportedFileTypes()).thenReturn(Set.of("pdf"));
     }
 
@@ -164,6 +165,32 @@ class UploadControllerTest {
         assertEquals("文件已完成合并", response.getBody().get("message"));
         assertEquals("https://example.com/merged/md5", ((Map<?, ?>) response.getBody().get("data")).get("object_url"));
         verify(uploadService, never()).mergeChunks(anyString(), anyString(), anyString());
-        verify(kafkaTemplate, never()).executeInTransaction(any());
+        verify(fileProcessingOutboxService, never()).enqueueVectorization(any(), any(), anyBoolean());
     }
+    @Test
+    void uploadRejectsUnassignedOrganizationBeforeWritingAnyChunk() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("file", "test.pdf", "application/pdf", "demo".getBytes());
+        doThrow(new com.yizhaoqi.smartpai.exception.CustomException("只能上传到自己的空间或已加入的组织",
+                org.springframework.http.HttpStatus.FORBIDDEN))
+                .when(userService).validateUploadOrganization("1", "PRIVATE_other");
+        // Later chunks must be checked too, not just chunk zero.
+        var response = uploadController.uploadChunk("md5", 1, 20L, "test.pdf", 2,
+                "PRIVATE_other", false, file, "1");
+        assertEquals(403, response.getStatusCode().value());
+        verifyNoInteractions(uploadService);
+    }
+
+    @Test
+    void implicitPrimaryOrganizationIsAlsoCheckedBeforeUploading() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("file", "test.pdf", "application/pdf", "demo".getBytes());
+        when(userService.getUserPrimaryOrg("1")).thenReturn("REMOVED_TEAM");
+        doThrow(new com.yizhaoqi.smartpai.exception.CustomException("组织未分配",
+                org.springframework.http.HttpStatus.FORBIDDEN))
+                .when(userService).validateUploadOrganization("1", "REMOVED_TEAM");
+        var response = uploadController.uploadChunk("md5", 1, 20L, "test.pdf", 2,
+                null, false, file, "1");
+        assertEquals(403, response.getStatusCode().value());
+        verifyNoInteractions(uploadService);
+    }
+
 }

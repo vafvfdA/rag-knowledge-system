@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { reactive } from 'vue';
-import { loginModuleRecord } from '@/constants/app';
 import { useAuthStore } from '@/store/modules/auth';
 import { useRouterPush } from '@/hooks/common/router';
 import { useFormRules, useNaiveForm } from '@/hooks/common/form';
@@ -59,7 +58,6 @@ async function handleSubmit() {
     localStg.remove('rememberedLogin');
   }
 }
-
 </script>
 
 <template>
@@ -92,9 +90,7 @@ async function handleSubmit() {
       <NButton type="primary" size="large" round block :loading="authStore.loginLoading" @click="handleSubmit">
         {{ $t('page.login.common.login') }}
       </NButton>
-      <NButton block @click="toggleLoginModule('register')">
-        {{ $t(loginModuleRecord.register) }}
-      </NButton>
+      <NButton block @click="toggleLoginModule('wechat-login')">微信扫码登录 / 注册</NButton>
 
       <span class="text-center">
         登录即代表已阅读并同意我们的

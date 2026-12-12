@@ -9,6 +9,15 @@ import org.springframework.stereotype.Component;
 public class AppAuthProperties {
 
     private final Registration registration = new Registration();
+    private final InviteBenefit inviteBenefit = new InviteBenefit();
+
+    public InviteBenefit getInviteBenefit() { return inviteBenefit; }
+
+    @lombok.Data
+    public static class InviteBenefit {
+        private long llmTokens = 10_000;
+        private long embeddingTokens = 10_000;
+    }
 
     public Registration getRegistration() {
         return registration;

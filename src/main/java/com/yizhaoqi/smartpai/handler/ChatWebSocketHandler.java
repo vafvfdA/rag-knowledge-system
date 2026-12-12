@@ -55,8 +55,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
         String userId = extractUserId(jwtToken);
         chatSessionRegistry.registerSession(userId, session);
-        logger.info("WebSocket连接已建立，用户ID: {}，会话ID: {}，URI路径: {}",
-                userId, session.getId(), session.getUri().getPath());
+        logger.info("WebSocket连接已建立，用户ID: {}，会话ID: {}", userId, session.getId());
 
         // 发送会话ID到前端
         try {
@@ -96,6 +95,28 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     String internalToken = (String) jsonMessage.get("_internal_cmd_token");
                     String generationId = (String) jsonMessage.get("generationId");
                     
+                    if ("chat".equals(messageType) && jsonMessage.get("message") instanceof String content
+                            && jsonMessage.get("conversationId") instanceof String conversationId) {
+                        java.util.List<String> attachmentIds = new java.util.ArrayList<>();
+                        if (jsonMessage.containsKey("attachmentIds") && !(jsonMessage.get("attachmentIds") instanceof java.util.List<?>)) {
+                            throw new IllegalArgumentException("附件列表格式错误");
+                        }
+                        if (jsonMessage.get("attachmentIds") instanceof java.util.List<?> ids) {
+                            for (Object id : ids) {
+                                if (!(id instanceof String)) throw new IllegalArgumentException("附件 ID 格式错误");
+                                attachmentIds.add((String) id);
+                            }
+                        }
+                        chatHandler.processMessage(userId, content, session, conversationId,
+                                new ChatHandler.ChatOptions(Boolean.TRUE.equals(jsonMessage.get("webEnabled")), attachmentIds));
+                        return;
+                    }
+
+                    if ("resume".equals(messageType) && generationId != null) {
+                        chatSessionRegistry.resumeGeneration(userId, generationId, session);
+                        return;
+                    }
+
                     // 只有包含正确内部令牌的停止指令才处理
                     if ("stop".equals(messageType) && INTERNAL_CMD_TOKEN.equals(internalToken)) {
                         // 处理停止指令
@@ -106,7 +127,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     
                     // 其他JSON消息当作普通消息处理
                     logger.debug("收到JSON格式的聊天消息，当作普通消息处理");
-                } catch (Exception jsonParseError) {
+                } catch (com.fasterxml.jackson.core.JsonProcessingException jsonParseError) {
                     // JSON解析失败，当作普通文本消息处理
                     logger.debug("JSON解析失败，当作普通消息处理: {}", jsonParseError.getMessage());
                 }

@@ -1,6 +1,6 @@
 package com.yizhaoqi.smartpai.controller;
 
-import com.yizhaoqi.smartpai.service.AliyunOcrService;
+import com.yizhaoqi.smartpai.service.DeepSeekOcrService;
 import com.yizhaoqi.smartpai.service.LiteParseOcrAdapterService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,12 +24,12 @@ public class InternalOcrController {
     private static final Logger logger = LoggerFactory.getLogger(InternalOcrController.class);
 
     private final LiteParseOcrAdapterService liteParseOcrAdapterService;
-    private final AliyunOcrService aliyunOcrService;
+    private final DeepSeekOcrService deepSeekOcrService;
 
     public InternalOcrController(LiteParseOcrAdapterService liteParseOcrAdapterService,
-                                 AliyunOcrService aliyunOcrService) {
+                                 DeepSeekOcrService deepSeekOcrService) {
         this.liteParseOcrAdapterService = liteParseOcrAdapterService;
-        this.aliyunOcrService = aliyunOcrService;
+        this.deepSeekOcrService = deepSeekOcrService;
     }
 
     @PostMapping(
@@ -55,14 +55,4 @@ public class InternalOcrController {
         }
     }
 
-    @PostMapping(path = "/aliyun/health", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Map<String, Object>> aliyunOcrHealth(
-            @RequestParam(value = "token", required = false) String token) {
-        aliyunOcrService.verifyCallbackToken(token);
-        return ResponseEntity.ok(Map.of(
-                "enabled", aliyunOcrService.isEnabled(),
-                "configured", aliyunOcrService.isConfigured(),
-                "tokenRequired", aliyunOcrService.isCallbackTokenRequired()
-        ));
-    }
 }
